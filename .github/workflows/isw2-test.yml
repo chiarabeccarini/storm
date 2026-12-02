@@ -36,9 +36,11 @@ jobs:
           mvn -version
 
       # Fase package e non test: le dipendenze shaded di Storm si producono solo nel package di storm-shaded-deps.
+      # Profilo unix_py_tests disattivato: su Linux lancia il test Python di storm-client, tolto con gli altri test originali.
       - name: Build e test di ${{ matrix.classe }}
         run: >
           mvn -B -pl ${{ matrix.modulo }} -am
+          -P '!unix_py_tests'
           -Dtest='${{ matrix.classe }}*'
           -Dsurefire.failIfNoSpecifiedTests=false
           package
