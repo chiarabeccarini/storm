@@ -1,0 +1,44 @@
+name: Test ISW2
+
+on:
+  push:
+    branches: [isw2]
+  pull_request:
+    branches: [isw2]
+  workflow_dispatch:
+
+jobs:
+  test:
+    name: Test di ${{ matrix.classe }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - classe: Zookeeper
+            modulo: storm-server
+          - classe: HdfsSpout
+            modulo: external/storm-hdfs
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: JDK 25
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '25'
+          cache: maven
+
+      - name: Versioni
+        run: |
+          java -version
+          mvn -version
+
+      # Fase package e non test: le dipendenze shaded di Storm si producono solo nel package di storm-shaded-deps.
+      - name: Build e test di ${{ matrix.classe }}
+        run: >
+          mvn -B -pl ${{ matrix.modulo }} -am
+          -Dtest='${{ matrix.classe }}*'
+          -Dsurefire.failIfNoSpecifiedTests=false
+          package
