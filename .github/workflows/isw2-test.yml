@@ -15,8 +15,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - classe: Zookeeper
-            modulo: storm-server
+          - classe: VersionedStore
+            modulo: storm-client
           - classe: HdfsSpout
             modulo: external/storm-hdfs
     steps:
