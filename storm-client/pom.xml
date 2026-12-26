@@ -407,6 +407,7 @@
                             <targetTests>
                                 <param>org.apache.storm.utils.VersionedStoreBBTest</param>
                                 <param>org.apache.storm.utils.VersionedStoreCFTest</param>
+                                <param>org.apache.storm.utils.VersionedStoreMTTest</param>
                             </targetTests>
                             <!-- Gli stessi gruppi esclusi dal pom radice, che li scrive come espressione con "|":
                                  PIT accetta solo un elenco. -->
