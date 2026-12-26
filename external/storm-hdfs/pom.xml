@@ -212,6 +212,7 @@
                             <targetTests>
                                 <param>org.apache.storm.hdfs.spout.HdfsSpoutBBTest</param>
                                 <param>org.apache.storm.hdfs.spout.HdfsSpoutCFTest</param>
+                                <param>org.apache.storm.hdfs.spout.HdfsSpoutMTTest</param>
                             </targetTests>
                             <!-- Gli stessi gruppi esclusi dal pom radice, che li scrive come espressione con "|":
                                  PIT accetta solo un elenco. -->
