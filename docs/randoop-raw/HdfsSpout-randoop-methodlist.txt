@@ -1,0 +1,4 @@
+org.apache.storm.hdfs.spout.randoop.HdfsSpoutRandoopSeeds.emptyConf()
+org.apache.storm.hdfs.spout.randoop.HdfsSpoutRandoopSeeds.context()
+org.apache.storm.hdfs.spout.randoop.HdfsSpoutRandoopSeeds.collector()
+org.apache.storm.hdfs.spout.randoop.HdfsSpoutRandoopSeeds.configuredSpout()
