@@ -1,0 +1,234 @@
+###Test START##
+package org.apache.storm.utils.llm;
+
+import org.apache.storm.utils.VersionedStore;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+import java.io.File;
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.List;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+public class VersionedStoreLLMZeroShotJuniorTest {
+
+    @TempDir
+    Path tempDir;
+
+    private VersionedStore createStore() throws IOException {
+        return new VersionedStore(tempDir.toString(), true);
+    }
+
+    private void createCompletedVersion(long version) throws IOException {
+        Path versionPath = tempDir.resolve(Long.toString(version));
+        Path tokenPath = tempDir.resolve(version + ".version");
+
+        Files.createFile(versionPath);
+        Files.createFile(tokenPath);
+    }
+
+    @Test
+    public void testGetAllVersionsWhenDirectoryIsEmpty() throws IOException {
+        VersionedStore store = createStore();
+
+        List<Long> versions = store.getAllVersions();
+
+        assertNotNull(versions);
+        assertTrue(versions.isEmpty());
+    }
+
+    @Test
+    public void testGetAllVersionsReturnsVersionsInDescendingOrder()
+            throws IOException {
+        VersionedStore store = createStore();
+
+        createCompletedVersion(10L);
+        createCompletedVersion(30L);
+        createCompletedVersion(20L);
+        createCompletedVersion(5L);
+
+        List<Long> versions = store.getAllVersions();
+
+        assertEquals(Arrays.asList(30L, 20L, 10L, 5L), versions);
+    }
+
+    @Test
+    public void testGetAllVersionsWithSingleCompletedVersion()
+            throws IOException {
+        VersionedStore store = createStore();
+
+        createCompletedVersion(100L);
+
+        List<Long> versions = store.getAllVersions();
+
+        assertEquals(Collections.singletonList(100L), versions);
+    }
+
+    @Test
+    public void testGetAllVersionsIgnoresIncompleteAndUnrelatedFiles()
+            throws IOException {
+        VersionedStore store = createStore();
+
+        createCompletedVersion(10L);
+        createCompletedVersion(20L);
+
+        // Version data without its completion token.
+        Files.createFile(tempDir.resolve("30"));
+
+        // Completion token without its corresponding version data.
+        Files.createFile(tempDir.resolve("40.version"));
+
+        // Unrelated files.
+        Files.createFile(tempDir.resolve("notes.txt"));
+        Files.createFile(tempDir.resolve("invalid.version"));
+
+        List<Long> versions = store.getAllVersions();
+
+        assertEquals(Arrays.asList(20L, 10L), versions);
+    }
+
+    @Test
+    public void testGetAllVersionsWithZeroNegativeAndLargeVersions()
+            throws IOException {
+        VersionedStore store = createStore();
+
+        createCompletedVersion(0L);
+        createCompletedVersion(-10L);
+        createCompletedVersion(Long.MAX_VALUE);
+        createCompletedVersion(Long.MIN_VALUE);
+
+        List<Long> versions = store.getAllVersions();
+
+        assertEquals(
+                Arrays.asList(
+                        Long.MAX_VALUE,
+                        0L,
+                        -10L,
+                        Long.MIN_VALUE
+                ),
+                versions
+        );
+    }
+
+    @Test
+    public void testGetAllVersionsWhenRootDirectoryDoesNotExist()
+            throws IOException {
+        Path missingDirectory = tempDir.resolve("missing");
+
+        VersionedStore store =
+                new VersionedStore(missingDirectory.toString(), false);
+
+        List<Long> versions = store.getAllVersions();
+
+        assertNotNull(versions);
+        assertTrue(versions.isEmpty());
+        assertFalse(Files.exists(missingDirectory));
+    }
+
+    @Test
+    public void testMostRecentVersionWhenStoreIsEmpty()
+            throws IOException {
+        VersionedStore store = createStore();
+
+        assertNull(store.mostRecentVersion(100L));
+        assertNull(store.mostRecentVersion(0L));
+        assertNull(store.mostRecentVersion(-100L));
+    }
+
+    @Test
+    public void testMostRecentVersionReturnsHighestVersionWithinLimit()
+            throws IOException {
+        VersionedStore store = createStore();
+
+        createCompletedVersion(10L);
+        createCompletedVersion(20L);
+        createCompletedVersion(30L);
+        createCompletedVersion(40L);
+
+        // Maximum is greater than every available version.
+        assertEquals(Long.valueOf(40L), store.mostRecentVersion(100L));
+
+        // Maximum exactly matches the newest version.
+        assertEquals(Long.valueOf(40L), store.mostRecentVersion(40L));
+
+        // Maximum exactly matches an intermediate version.
+        assertEquals(Long.valueOf(30L), store.mostRecentVersion(30L));
+
+        // Maximum falls between two existing versions.
+        assertEquals(Long.valueOf(20L), store.mostRecentVersion(25L));
+
+        // Maximum exactly matches the oldest version.
+        assertEquals(Long.valueOf(10L), store.mostRecentVersion(10L));
+    }
+
+    @Test
+    public void testMostRecentVersionReturnsNullWhenNoVersionIsEligible()
+            throws IOException {
+        VersionedStore store = createStore();
+
+        createCompletedVersion(10L);
+        createCompletedVersion(20L);
+        createCompletedVersion(30L);
+
+        // No completed version is less than or equal to the limit.
+        assertNull(store.mostRecentVersion(9L));
+        assertNull(store.mostRecentVersion(0L));
+        assertNull(store.mostRecentVersion(-1L));
+
+        // An incomplete version must not be considered.
+        Files.createFile(tempDir.resolve("5"));
+        assertNull(store.mostRecentVersion(5L));
+    }
+
+    @Test
+    public void testMostRecentVersionWithBoundaryValuesAndInvalidFiles()
+            throws IOException {
+        VersionedStore store = createStore();
+
+        createCompletedVersion(Long.MIN_VALUE);
+        createCompletedVersion(-10L);
+        createCompletedVersion(0L);
+        createCompletedVersion(10L);
+        createCompletedVersion(Long.MAX_VALUE);
+
+        // Incomplete version data must be ignored.
+        Files.createFile(tempDir.resolve("50"));
+
+        // Orphan completion token must be ignored.
+        Files.createFile(tempDir.resolve("100.version"));
+
+        // Unrelated file must be ignored.
+        Files.createFile(tempDir.resolve("unrelated.txt"));
+
+        assertEquals(
+                Long.valueOf(Long.MAX_VALUE),
+                store.mostRecentVersion(Long.MAX_VALUE)
+        );
+
+        assertEquals(
+                Long.valueOf(10L),
+                store.mostRecentVersion(100L)
+        );
+
+        assertEquals(
+                Long.valueOf(0L),
+                store.mostRecentVersion(0L)
+        );
+
+        assertEquals(
+                Long.valueOf(-10L),
+                store.mostRecentVersion(-1L)
+        );
+
+        assertEquals(
+                Long.valueOf(Long.MIN_VALUE),
+                store.mostRecentVersion(Long.MIN_VALUE)
+        );
+    }
+}
+###Test END##

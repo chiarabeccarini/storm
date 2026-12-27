@@ -1,0 +1,143 @@
+package org.apache.storm.utils.llm;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.List;
+
+import org.apache.storm.utils.VersionedStore;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+class VersionedStoreLLMFewShotTwoExamplesTest {
+
+    @TempDir
+    Path workDir;
+
+    // Tests for getAllVersions()
+
+    @Test
+    void gv1EmptyStore() throws IOException {
+        VersionedStore store = baseStore();
+
+        assertEquals(List.of(), store.getAllVersions());
+    }
+
+    @Test
+    void gv2OneSucceededVersion() throws IOException {
+        VersionedStore store = storeWithSucceededVersions(5);
+
+        assertEquals(List.of(5L), store.getAllVersions());
+    }
+
+    @Test
+    void gv3MultipleVersionsSortedDescending() throws IOException {
+        VersionedStore store = storeWithSucceededVersions(3, 10, 1, 7, 5);
+
+        assertEquals(List.of(10L, 7L, 5L, 3L, 1L), store.getAllVersions());
+    }
+
+    @Test
+    void gv4UnfinishedVersionsExcluded() throws IOException {
+        VersionedStore store = storeWithSucceededVersions(2, 8);
+
+        createVersionWithContent(store, 5);
+        createVersionWithContent(store, 12);
+
+        assertEquals(List.of(8L, 2L), store.getAllVersions());
+    }
+
+    @Test
+    void gv5OrphanTokensAndUnrelatedFilesIgnored() throws IOException {
+        VersionedStore store = storeWithSucceededVersions(3, 7);
+
+        Files.createFile(workDir.resolve("10.version"));
+        Files.createFile(workDir.resolve("invalid.version"));
+        Files.createFile(workDir.resolve("notes.txt"));
+        Files.createDirectory(workDir.resolve("other"));
+
+        assertEquals(List.of(7L, 3L), store.getAllVersions());
+    }
+
+    @Test
+    void gv6BoundaryAndNegativeVersions() throws IOException {
+        VersionedStore store = storeWithSucceededVersions(
+                Long.MIN_VALUE, -1, 0, 1, Long.MAX_VALUE);
+
+        assertEquals(
+                List.of(Long.MAX_VALUE, 1L, 0L, -1L, Long.MIN_VALUE),
+                store.getAllVersions());
+    }
+
+    // Tests for mostRecentVersion(long maxVersion)
+
+    @Test
+    void mv1EmptyStoreReturnsNull() throws IOException {
+        VersionedStore store = baseStore();
+
+        assertNull(store.mostRecentVersion(10));
+    }
+
+    @Test
+    void mv2MaxAboveOrEqualToNewestVersion() throws IOException {
+        VersionedStore store = storeWithSucceededVersions(2, 5, 10);
+
+        assertEquals(10L, store.mostRecentVersion(10));
+        assertEquals(10L, store.mostRecentVersion(15));
+        assertEquals(10L, store.mostRecentVersion(Long.MAX_VALUE));
+    }
+
+    @Test
+    void mv3MaxBetweenVersionsOrEqualToOlderVersion() throws IOException {
+        VersionedStore store = storeWithSucceededVersions(2, 5, 10, 20);
+
+        assertEquals(10L, store.mostRecentVersion(15));
+        assertEquals(5L, store.mostRecentVersion(9));
+        assertEquals(5L, store.mostRecentVersion(5));
+        assertEquals(2L, store.mostRecentVersion(3));
+        assertEquals(2L, store.mostRecentVersion(2));
+    }
+
+    @Test
+    void mv4MaxBelowAllVersions() throws IOException {
+        VersionedStore store = storeWithSucceededVersions(2, 5);
+
+        assertNull(store.mostRecentVersion(1));
+        assertNull(store.mostRecentVersion(0));
+        assertNull(store.mostRecentVersion(-1));
+        assertNull(store.mostRecentVersion(Long.MIN_VALUE));
+    }
+
+    // Helper methods
+
+    private VersionedStore baseStore() throws IOException {
+        return new VersionedStore(workDir.toString(), false);
+    }
+
+    private VersionedStore storeWithSucceededVersions(long... versions)
+            throws IOException {
+        VersionedStore store = baseStore();
+
+        for (long version : versions) {
+            addSucceededVersion(store, version);
+        }
+
+        return store;
+    }
+
+    private static String createVersionWithContent(
+            VersionedStore store, long version) throws IOException {
+        String versionPath = store.createVersion(version);
+        Files.createDirectory(Path.of(versionPath));
+        return versionPath;
+    }
+
+    private static void addSucceededVersion(
+            VersionedStore store, long version) throws IOException {
+        store.succeedVersion(createVersionWithContent(store, version));
+    }
+}

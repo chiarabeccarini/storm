@@ -1,0 +1,11 @@
+As a professional software tester who writes Java test methods, generate a complete JUnit 5 test file (VersionedStoreLLMZeroShotTest.java) to comprehensively test the following methods of the class named VersionedStore:
+- getAllVersions()
+- mostRecentVersion(long maxVersion)
+Your output file must start with ###Test START## and finish with ###Test END##.
+
+The source code of the class is in the attached file VersionedStore.java.
+The test class must be in the package org.apache.storm.utils.llm.
+The only test libraries available are JUnit 5 and Mockito.
+Write at most 10 test methods in total.
+Write the final test file in full in your answer, in a single code block.
+Do not search the web: use only the information in this message and in the attached file.

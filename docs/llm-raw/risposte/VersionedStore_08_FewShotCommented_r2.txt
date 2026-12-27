@@ -1,0 +1,231 @@
+package org.apache.storm.utils.llm;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.List;
+
+import org.apache.storm.utils.VersionedStore;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+class VersionedStoreLLMFewShotCommentedTest {
+
+    @TempDir
+    Path workDir;
+
+    // Test case 1: an empty store with no versions.
+    // Checks that getAllVersions returns an empty list.
+    @Test
+    void gv1EmptyStore() throws IOException {
+        // Arrange: create a store without adding any versions
+        VersionedStore store = baseStore();
+
+        // Act and assert: the list of versions is empty
+        assertEquals(List.of(), store.getAllVersions());
+    }
+
+    // Test case 2: a store with one succeeded version.
+    // Checks that getAllVersions returns exactly that version.
+    @Test
+    void gv2OneSucceededVersion() throws IOException {
+        // Arrange: create version 5 and mark it as succeeded
+        VersionedStore store = storeWithSucceededVersions(5);
+
+        // Act and assert: the list contains only version 5
+        assertEquals(List.of(5L), store.getAllVersions());
+    }
+
+    // Test case 3: a store with multiple succeeded versions.
+    // Checks that getAllVersions returns all versions in descending order,
+    // regardless of the order in which they were created.
+    @Test
+    void gv3MultipleSucceededVersionsSortedDescending() throws IOException {
+        // Arrange: create succeeded versions in an unsorted order
+        VersionedStore store = storeWithSucceededVersions(3, 10, 1, 7, 5);
+
+        // Act and assert: all versions are returned from newest to oldest
+        assertEquals(List.of(10L, 7L, 5L, 3L, 1L), store.getAllVersions());
+    }
+
+    // Test case 4: a store containing succeeded and unfinished versions.
+    // Checks that getAllVersions includes only versions with a success marker.
+    @Test
+    void gv4UnfinishedVersionsAreExcluded() throws IOException {
+        // Arrange: create two succeeded versions and one unfinished version
+        VersionedStore store = storeWithSucceededVersions(2, 8);
+        createVersionWithContent(store, 5);
+
+        // Act and assert: the unfinished version 5 is not returned
+        assertEquals(List.of(8L, 2L), store.getAllVersions());
+    }
+
+    // Test case 5: a store containing invalid and incomplete entries.
+    // Checks that getAllVersions ignores unrelated files, directories,
+    // and success markers without corresponding version content.
+    // Also checks that a nonnumeric marker with corresponding content
+    // causes a RuntimeException, as specified by the implementation.
+    @Test
+    void gv5InvalidEntriesAndOrphanMarkersAreExcluded() throws IOException {
+        // Arrange: create two valid succeeded versions
+        VersionedStore store = storeWithSucceededVersions(3, 9);
+
+        // Arrange: create an unrelated file and directory
+        Files.createFile(workDir.resolve("notes.txt"));
+        Files.createDirectory(workDir.resolve("backup"));
+
+        // Arrange: create a success marker without its version content
+        Files.createFile(workDir.resolve("15.version"));
+
+        // Act and assert: unrelated entries and the orphan marker are ignored
+        assertEquals(List.of(9L, 3L), store.getAllVersions());
+
+        // Arrange: create a nonnumeric marker with corresponding content
+        Files.createDirectory(workDir.resolve("invalid"));
+        Files.createFile(workDir.resolve("invalid.version"));
+
+        // Act and assert: the nonnumeric version marker causes a RuntimeException
+        assertThrows(RuntimeException.class, store::getAllVersions);
+    }
+
+    // Test case 6: a store with no succeeded versions.
+    // Checks that mostRecentVersion returns null for any maximum version.
+    @Test
+    void mr1EmptyStoreReturnsNull() throws IOException {
+        // Arrange: create an empty store
+        VersionedStore store = baseStore();
+
+        // Act and assert: no version exists at or below the maximum
+        assertNull(store.mostRecentVersion(10L));
+        assertNull(store.mostRecentVersion(0L));
+        assertNull(store.mostRecentVersion(-1L));
+    }
+
+    // Test case 7: a store with multiple succeeded versions.
+    // Checks that mostRecentVersion returns the newest version when
+    // the maximum is greater than or equal to the newest version.
+    @Test
+    void mr2MaximumAtOrAboveNewestVersion() throws IOException {
+        // Arrange: create three succeeded versions
+        VersionedStore store = storeWithSucceededVersions(2, 5, 10);
+
+        // Act and assert: an exact match with the newest version is included
+        assertEquals(Long.valueOf(10L), store.mostRecentVersion(10L));
+
+        // Act and assert: a maximum above the newest version returns version 10
+        assertEquals(Long.valueOf(10L), store.mostRecentVersion(15L));
+
+        // Act and assert: the largest possible maximum also returns version 10
+        assertEquals(Long.valueOf(10L), store.mostRecentVersion(Long.MAX_VALUE));
+    }
+
+    // Test case 8: a store with several succeeded versions.
+    // Checks that mostRecentVersion returns the greatest version
+    // that does not exceed the specified maximum.
+    @Test
+    void mr3MaximumBetweenExistingVersions() throws IOException {
+        // Arrange: create succeeded versions in an unsorted order
+        VersionedStore store = storeWithSucceededVersions(10, 2, 7, 4);
+
+        // Act and assert: maximum 9 selects version 7
+        assertEquals(Long.valueOf(7L), store.mostRecentVersion(9L));
+
+        // Act and assert: maximum 6 selects version 4
+        assertEquals(Long.valueOf(4L), store.mostRecentVersion(6L));
+
+        // Act and assert: maximum 3 selects version 2
+        assertEquals(Long.valueOf(2L), store.mostRecentVersion(3L));
+
+        // Act and assert: an exact match with an intermediate version is included
+        assertEquals(Long.valueOf(7L), store.mostRecentVersion(7L));
+    }
+
+    // Test case 9: a store where all succeeded versions exceed the maximum.
+    // Checks that mostRecentVersion returns null when no version qualifies.
+    @Test
+    void mr4MaximumBelowOldestVersionReturnsNull() throws IOException {
+        // Arrange: create three succeeded versions
+        VersionedStore store = storeWithSucceededVersions(5, 10, 20);
+
+        // Act and assert: a maximum below the oldest version returns null
+        assertNull(store.mostRecentVersion(4L));
+
+        // Act and assert: zero and negative maximum values also return null
+        assertNull(store.mostRecentVersion(0L));
+        assertNull(store.mostRecentVersion(-10L));
+
+        // Act and assert: the oldest version is included at its exact boundary
+        assertEquals(Long.valueOf(5L), store.mostRecentVersion(5L));
+    }
+
+    // Test case 10: a store with negative, zero, and positive versions.
+    // Checks that getAllVersions sorts signed version numbers correctly
+    // and mostRecentVersion respects zero and negative maximum values.
+    @Test
+    void gvMr5NegativeZeroAndPositiveVersions() throws IOException {
+        // Arrange: create succeeded versions spanning negative and positive values
+        VersionedStore store = storeWithSucceededVersions(0, -5, 10, -1, 3);
+
+        // Act and assert: getAllVersions returns numeric descending order
+        assertEquals(List.of(10L, 3L, 0L, -1L, -5L), store.getAllVersions());
+
+        // Act and assert: maximum zero selects version zero
+        assertEquals(Long.valueOf(0L), store.mostRecentVersion(0L));
+
+        // Act and assert: a negative maximum selects the closest eligible version
+        assertEquals(Long.valueOf(-1L), store.mostRecentVersion(-1L));
+        assertEquals(Long.valueOf(-5L), store.mostRecentVersion(-3L));
+
+        // Act and assert: a maximum below every version returns null
+        assertNull(store.mostRecentVersion(-6L));
+    }
+
+    // Helper: create a VersionedStore using the temporary test directory.
+    // The directory already exists because it is managed by JUnit 5.
+    private VersionedStore baseStore() throws IOException {
+        return new VersionedStore(workDir.toString(), false);
+    }
+
+    // Helper: create a store containing the specified succeeded versions.
+    // Each version receives its content directory and success marker.
+    private VersionedStore storeWithSucceededVersions(long... versions)
+            throws IOException {
+        VersionedStore store = baseStore();
+
+        for (long version : versions) {
+            addSucceededVersion(store, version);
+        }
+
+        return store;
+    }
+
+    // Helper: create the content directory for a specified version.
+    // The version remains unfinished until succeedVersion is called.
+    private static String createVersionWithContent(
+            VersionedStore store, long version) throws IOException {
+
+        // Obtain the version path using the production implementation
+        String versionPath = store.createVersion(version);
+
+        // Create the directory representing the version content
+        Files.createDirectory(Path.of(versionPath));
+
+        return versionPath;
+    }
+
+    // Helper: create a version and mark it as successfully completed.
+    // succeedVersion creates the corresponding .version marker file.
+    private static void addSucceededVersion(
+            VersionedStore store, long version) throws IOException {
+
+        // Arrange: create the version content directory
+        String versionPath = createVersionWithContent(store, version);
+
+        // Arrange: mark the version as succeeded
+        store.succeedVersion(versionPath);
+    }
+}

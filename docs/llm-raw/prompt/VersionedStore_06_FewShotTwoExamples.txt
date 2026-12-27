@@ -1,0 +1,69 @@
+As a professional software tester who writes Java test methods, consider the following examples:
+
+```java
+package org.apache.storm.utils.llm;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
+
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.List;
+import org.apache.storm.utils.VersionedStore;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+class VersionedStoreExamplesTest {
+
+    @TempDir
+    Path workDir;
+
+    @Test
+    void gv2OneSucceededVersion() throws IOException {
+        VersionedStore store = storeWithSucceededVersions(5);
+
+        assertEquals(List.of(5L), store.getAllVersions());
+    }
+
+    @Test
+    void mv4MaxBelowAllVersions() throws IOException {
+        VersionedStore store = storeWithSucceededVersions(2, 5);
+
+        assertNull(store.mostRecentVersion(1));
+    }
+
+    private VersionedStore baseStore() throws IOException {
+        return new VersionedStore(workDir.toString(), false);
+    }
+
+    private VersionedStore storeWithSucceededVersions(long... versions) throws IOException {
+        VersionedStore store = baseStore();
+        for (long version : versions) {
+            addSucceededVersion(store, version);
+        }
+        return store;
+    }
+
+    private static String createVersionWithContent(VersionedStore store, long version) throws IOException {
+        String versionPath = store.createVersion(version);
+        Files.createDirectory(Path.of(versionPath));
+        return versionPath;
+    }
+
+    private static void addSucceededVersion(VersionedStore store, long version) throws IOException {
+        store.succeedVersion(createVersionWithContent(store, version));
+    }
+}
+```
+
+Now, generate a complete JUnit 5 test file (VersionedStoreLLMFewShotTwoExamplesTest.java) to comprehensively test the following methods of the class named VersionedStore:
+- getAllVersions()
+- mostRecentVersion(long maxVersion)
+
+The source code of the class is in the attached file VersionedStore.java.
+The test class must be in the package org.apache.storm.utils.llm.
+The only test libraries available are JUnit 5 and Mockito.
+Write at most 10 test methods in total.
+Write the final test file in full in your answer, in a single code block.
+Do not search the web: use only the information in this message and in the attached file.

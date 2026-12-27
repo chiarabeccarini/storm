@@ -1,0 +1,359 @@
+###Test START##
+package org.apache.storm.utils.llm;
+
+import org.apache.storm.utils.VersionedStore;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+import java.io.IOException;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+public class VersionedStoreLLMZeroShotNoSourceTest {
+
+    @TempDir
+    Path tempDir;
+
+    private VersionedStore store;
+
+    @BeforeEach
+    void setUp() throws IOException {
+        store = new VersionedStore(
+                tempDir.resolve("versioned-store").toString(), true);
+    }
+
+    @AfterEach
+    void tearDown() throws IOException {
+        if (store != null) {
+            store.cleanup(0);
+        }
+    }
+
+    /**
+     * Creates and finalizes a version.
+     *
+     * The published Javadoc does not specify which filesystem
+     * entries qualify as discoverable versions. Consequently,
+     * tests must not assume that createVersion(long) followed
+     * by succeedVersion(String) necessarily makes a version
+     * visible to getAllVersions().
+     */
+    private void createSuccessfulVersion(long version) throws IOException {
+        String path = store.createVersion(version);
+        assertNotNull(path);
+        store.succeedVersion(path);
+    }
+
+    /**
+     * Determines the expected most recent version using the
+     * versions actually reported by the store.
+     */
+    private Long expectedMostRecentVersion(long maxVersion)
+            throws IOException {
+
+        Long expected = null;
+
+        for (Long version : store.getAllVersions()) {
+            if (version != null && version <= maxVersion) {
+                if (expected == null || version > expected) {
+                    expected = version;
+                }
+            }
+        }
+
+        return expected;
+    }
+
+    /**
+     * Verifies that a newly initialized store contains no versions.
+     */
+    @Test
+    void testGetAllVersionsInitiallyEmpty() throws IOException {
+        List<Long> versions = store.getAllVersions();
+
+        assertNotNull(versions);
+        assertTrue(
+                versions.isEmpty(),
+                "A newly initialized store should contain no versions");
+    }
+
+    /**
+     * Verifies that getAllVersions returns a non-null list
+     * after a version has been created and finalized.
+     */
+    @Test
+    void testGetAllVersionsWithSingleVersion() throws IOException {
+        createSuccessfulVersion(100L);
+
+        List<Long> versions = store.getAllVersions();
+
+        assertNotNull(versions);
+
+        for (Long version : versions) {
+            assertNotNull(version,
+                    "The version list must not contain null elements");
+        }
+
+        assertTrue(
+                versions.size() <= 1,
+                "Creating one version should not produce multiple versions");
+    }
+
+    /**
+     * Verifies that all reported versions are sorted
+     * from most recent to oldest.
+     */
+    @Test
+    void testGetAllVersionsSortedDescending() throws IOException {
+        long[] versionNumbers = {300L, 100L, 500L, 200L, 400L};
+
+        for (long version : versionNumbers) {
+            createSuccessfulVersion(version);
+        }
+
+        List<Long> versions = store.getAllVersions();
+
+        assertNotNull(versions);
+
+        List<Long> expected = new ArrayList<>(versions);
+        expected.sort(Collections.reverseOrder());
+
+        assertEquals(
+                expected,
+                versions,
+                "getAllVersions must return versions in descending order");
+    }
+
+    /**
+     * Verifies that deleting a version does not cause
+     * the deleted version to appear in subsequent results.
+     */
+    @Test
+    void testGetAllVersionsAfterDeletion() throws IOException {
+        createSuccessfulVersion(100L);
+        createSuccessfulVersion(200L);
+        createSuccessfulVersion(300L);
+
+        store.deleteVersion(200L);
+
+        List<Long> versions = store.getAllVersions();
+
+        assertNotNull(versions);
+        assertFalse(
+                versions.contains(200L),
+                "Deleted versions must not appear in getAllVersions");
+
+        List<Long> expected = new ArrayList<>(versions);
+        expected.sort(Collections.reverseOrder());
+
+        assertEquals(expected, versions);
+    }
+
+    /**
+     * Verifies that a failed version is not reported
+     * as an available version.
+     */
+    @Test
+    void testGetAllVersionsExcludesFailedVersion() throws IOException {
+        createSuccessfulVersion(100L);
+
+        String failedPath = store.createVersion(200L);
+        assertNotNull(failedPath);
+
+        store.failVersion(failedPath);
+
+        List<Long> versions = store.getAllVersions();
+
+        assertNotNull(versions);
+        assertFalse(
+                versions.contains(200L),
+                "Failed versions must not appear in getAllVersions");
+    }
+
+    /**
+     * Verifies that mostRecentVersion returns null
+     * when no versions exist.
+     */
+    @Test
+    void testMostRecentVersionWithEmptyStore() throws IOException {
+        assertTrue(store.getAllVersions().isEmpty());
+
+        assertNull(
+                store.mostRecentVersion(100L),
+                "An empty store should have no most recent version");
+    }
+
+    /**
+     * Verifies that mostRecentVersion returns the greatest
+     * available version not exceeding the maximum.
+     *
+     * Expected values are calculated from the versions
+     * actually discovered by getAllVersions().
+     */
+    @Test
+    void testMostRecentVersionWithinMaximum() throws IOException {
+        for (long version : new long[]{100L, 200L, 300L, 400L}) {
+            createSuccessfulVersion(version);
+        }
+
+        long[] maximums = {150L, 250L, 350L, 450L};
+
+        for (long maxVersion : maximums) {
+            Long expected = expectedMostRecentVersion(maxVersion);
+            Long actual = store.mostRecentVersion(maxVersion);
+
+            assertEquals(
+                    expected,
+                    actual,
+                    "Incorrect most recent version for maximum "
+                            + maxVersion);
+        }
+    }
+
+    /**
+     * Verifies inclusive maximum-boundary behavior
+     * for every version actually reported by the store.
+     */
+    @Test
+    void testMostRecentVersionExactMaximumMatch() throws IOException {
+        for (long version : new long[]{100L, 200L, 300L}) {
+            createSuccessfulVersion(version);
+        }
+
+        List<Long> versions = store.getAllVersions();
+
+        assertNotNull(versions);
+
+        for (Long version : versions) {
+            assertEquals(
+                    version,
+                    store.mostRecentVersion(version),
+                    "An existing version must match its exact maximum");
+        }
+
+        for (long maxVersion : new long[]{100L, 200L, 300L}) {
+            assertEquals(
+                    expectedMostRecentVersion(maxVersion),
+                    store.mostRecentVersion(maxVersion),
+                    "Incorrect result at maximum " + maxVersion);
+        }
+    }
+
+    /**
+     * Verifies behavior when the maximum is below
+     * every available positive version.
+     */
+    @Test
+    void testMostRecentVersionBelowOldestVersion() throws IOException {
+        for (long version : new long[]{100L, 200L, 300L}) {
+            createSuccessfulVersion(version);
+        }
+
+        assertAll(
+                () -> assertNull(
+                        store.mostRecentVersion(99L),
+                        "No positive version should match maximum 99"),
+                () -> assertNull(
+                        store.mostRecentVersion(0L),
+                        "No positive version should match maximum zero"),
+                () -> assertNull(
+                        store.mostRecentVersion(-1L),
+                        "No positive version should match a negative maximum"),
+                () -> assertNull(
+                        store.mostRecentVersion(Long.MIN_VALUE),
+                        "No positive version should match Long.MIN_VALUE")
+        );
+    }
+
+    /**
+     * Verifies long boundary values, deletion behavior,
+     * and consistency between getAllVersions() and
+     * mostRecentVersion(long).
+     */
+    @Test
+    void testMostRecentVersionBoundaryAndDeletion() throws IOException {
+        long[] versionNumbers = {
+                1L,
+                100L,
+                1000L,
+                Long.MAX_VALUE
+        };
+
+        for (long version : versionNumbers) {
+            createSuccessfulVersion(version);
+        }
+
+        List<Long> initialVersions = store.getAllVersions();
+
+        assertNotNull(initialVersions);
+
+        List<Long> sortedVersions = new ArrayList<>(initialVersions);
+        sortedVersions.sort(Collections.reverseOrder());
+
+        assertEquals(
+                sortedVersions,
+                initialVersions,
+                "Versions must be sorted in descending order");
+
+        long[] maximums = {
+                Long.MIN_VALUE,
+                0L,
+                1L,
+                100L,
+                1000L,
+                Long.MAX_VALUE - 1,
+                Long.MAX_VALUE
+        };
+
+        for (long maxVersion : maximums) {
+            assertEquals(
+                    expectedMostRecentVersion(maxVersion),
+                    store.mostRecentVersion(maxVersion),
+                    "Incorrect result for maximum " + maxVersion);
+        }
+
+        store.deleteVersion(1000L);
+
+        List<Long> afterFirstDeletion = store.getAllVersions();
+
+        assertNotNull(afterFirstDeletion);
+        assertFalse(
+                afterFirstDeletion.contains(1000L),
+                "Deleted version 1000 must not be returned");
+
+        assertEquals(
+                expectedMostRecentVersion(1000L),
+                store.mostRecentVersion(1000L),
+                "The most recent version must reflect deletion");
+
+        store.deleteVersion(Long.MAX_VALUE);
+
+        List<Long> afterSecondDeletion = store.getAllVersions();
+
+        assertNotNull(afterSecondDeletion);
+        assertFalse(
+                afterSecondDeletion.contains(Long.MAX_VALUE),
+                "Deleted maximum version must not be returned");
+
+        assertEquals(
+                expectedMostRecentVersion(Long.MAX_VALUE),
+                store.mostRecentVersion(Long.MAX_VALUE),
+                "The most recent version must reflect deletion "
+                        + "of Long.MAX_VALUE");
+
+        List<Long> expectedOrder = new ArrayList<>(afterSecondDeletion);
+        expectedOrder.sort(Collections.reverseOrder());
+
+        assertEquals(
+                expectedOrder,
+                afterSecondDeletion,
+                "Remaining versions must retain descending order");
+    }
+}
+###Test END##

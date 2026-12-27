@@ -1,0 +1,8 @@
+The test file compiles, but these tests fail:
+
+Tests run: 10, Failures: 0, Errors: 1, Skipped: 0
+VersionedStoreLLMFewShotCommentedTest.gv5InvalidEntriesAndOrphanMarkersAreExcluded:86 » Runtime /tmp/junit-12754159692158091292/invalid.version is not a valid version
+
+Fix these tests.
+Write the corrected test file in full in your answer, in a single code block.
+Do not search the web.

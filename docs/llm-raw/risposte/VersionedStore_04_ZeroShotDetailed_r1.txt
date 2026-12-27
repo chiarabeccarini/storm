@@ -1,0 +1,597 @@
+// ###Test START##
+
+package org.apache.storm.utils.llm;
+
+import org.apache.storm.utils.VersionedStore;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.List;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+public class VersionedStoreLLMZeroShotDetailedTest {
+
+    @TempDir
+    Path tempDir;
+
+    /**
+     * Creates a completed version consisting of:
+     * 1. A version data directory.
+     * 2. A corresponding ".version" marker file.
+     */
+    private void createFinishedVersion(Path root, long version)
+            throws IOException {
+        createFinishedVersionWithName(root, Long.toString(version));
+    }
+
+    private void createFinishedVersionWithName(Path root, String name)
+            throws IOException {
+        Files.createDirectories(root.resolve(name));
+        Files.createFile(root.resolve(name + ".version"));
+    }
+
+    /**
+     * getAllVersions()
+     *
+     * Object-state equivalence classes:
+     * - Existing empty root directory.
+     * - Existing directory containing no completed versions.
+     * - Nonexistent root directory.
+     * - Root path referring to a regular file.
+     *
+     * Boundary: zero completed versions.
+     *
+     * Expected: an empty, non-null list.
+     */
+    @Test
+    void testGetAllVersionsEmptyAndUnavailableRoots() throws IOException {
+        Path emptyRoot = tempDir.resolve("empty");
+        Files.createDirectory(emptyRoot);
+
+        VersionedStore emptyStore =
+                new VersionedStore(emptyRoot.toString(), false);
+
+        List<Long> result = emptyStore.getAllVersions();
+
+        assertNotNull(result);
+        assertEquals(Collections.emptyList(), result);
+        assertTrue(result.isEmpty());
+
+        Path missingRoot = tempDir.resolve("missing");
+
+        VersionedStore missingStore =
+                new VersionedStore(missingRoot.toString(), false);
+
+        assertEquals(Collections.emptyList(),
+                missingStore.getAllVersions());
+
+        Path regularFile = tempDir.resolve("regularFile");
+        Files.createFile(regularFile);
+
+        VersionedStore fileStore =
+                new VersionedStore(regularFile.toString(), false);
+
+        assertEquals(Collections.emptyList(),
+                fileStore.getAllVersions());
+    }
+
+    /**
+     * getAllVersions()
+     *
+     * Object-state equivalence classes:
+     * - Exactly one completed version.
+     * - Multiple completed versions.
+     * - Versions created in arbitrary order.
+     *
+     * Boundaries:
+     * - One completed version.
+     * - Transition from one to multiple completed versions.
+     *
+     * Expected: all completed versions sorted in descending order.
+     */
+    @Test
+    void testGetAllVersionsSingleAndMultipleVersions() throws IOException {
+        Path root = tempDir.resolve("versions");
+        Files.createDirectory(root);
+
+        VersionedStore store =
+                new VersionedStore(root.toString(), false);
+
+        createFinishedVersion(root, 10L);
+
+        assertEquals(Collections.singletonList(10L),
+                store.getAllVersions());
+
+        createFinishedVersion(root, 30L);
+        createFinishedVersion(root, 5L);
+        createFinishedVersion(root, 20L);
+
+        List<Long> expected = Arrays.asList(30L, 20L, 10L, 5L);
+
+        assertEquals(expected, store.getAllVersions());
+
+        assertEquals(4, store.getAllVersions().size());
+
+        assertEquals(store.getAllVersions(),
+                store.getAllVersions(),
+                "Repeated calls should return the same ordered versions");
+    }
+
+    /**
+     * getAllVersions()
+     *
+     * Object-state equivalence classes:
+     * - Completed version with a negative identifier.
+     * - Completed version with identifier zero.
+     * - Completed version with a positive identifier.
+     * - Completed versions at the long numeric boundaries.
+     *
+     * Boundary values:
+     * Long.MIN_VALUE, -1, 0, 1, Long.MAX_VALUE.
+     *
+     * Expected: correct numeric descending order without overflow.
+     */
+    @Test
+    void testGetAllVersionsNumericBoundaries() throws IOException {
+        Path root = tempDir.resolve("numericBoundaries");
+        Files.createDirectory(root);
+
+        VersionedStore store =
+                new VersionedStore(root.toString(), false);
+
+        createFinishedVersion(root, 0L);
+        createFinishedVersion(root, Long.MIN_VALUE);
+        createFinishedVersion(root, 1L);
+        createFinishedVersion(root, Long.MAX_VALUE);
+        createFinishedVersion(root, -1L);
+
+        List<Long> expected = Arrays.asList(
+                Long.MAX_VALUE,
+                1L,
+                0L,
+                -1L,
+                Long.MIN_VALUE
+        );
+
+        assertEquals(expected, store.getAllVersions());
+    }
+
+    /**
+     * getAllVersions()
+     *
+     * Object-state equivalence classes:
+     * - Data directory without a completion marker.
+     * - Completion marker without corresponding data.
+     * - Unrelated files and directories.
+     * - Files with incorrect marker suffixes.
+     * - Valid completed version.
+     *
+     * Expected: only versions having both their data path
+     * and corresponding ".version" marker are returned.
+     */
+    @Test
+    void testGetAllVersionsIgnoresIncompleteAndUnrelatedEntries()
+            throws IOException {
+
+        Path root = tempDir.resolve("mixedEntries");
+        Files.createDirectory(root);
+
+        VersionedStore store =
+                new VersionedStore(root.toString(), false);
+
+        // Valid completed version.
+        createFinishedVersion(root, 10L);
+
+        // Data directory without completion marker.
+        Files.createDirectory(root.resolve("20"));
+
+        // Completion marker without corresponding data.
+        Files.createFile(root.resolve("30.version"));
+
+        // Unrelated file.
+        Files.createFile(root.resolve("notes.txt"));
+
+        // Unrelated directory.
+        Files.createDirectory(root.resolve("backup"));
+
+        // Incorrect suffix.
+        Files.createDirectory(root.resolve("40"));
+        Files.createFile(root.resolve("40.version.tmp"));
+
+        // Similar but invalid suffix.
+        Files.createDirectory(root.resolve("50"));
+        Files.createFile(root.resolve("50.versions"));
+
+        // Marker whose corresponding data path does not exist.
+        Files.createFile(root.resolve("invalid.version"));
+
+        assertEquals(Collections.singletonList(10L),
+                store.getAllVersions());
+
+        // Completing version 20 makes it visible.
+        Files.createFile(root.resolve("20.version"));
+
+        assertEquals(Arrays.asList(20L, 10L),
+                store.getAllVersions());
+
+        // Adding the missing data path completes version 30.
+        Files.createDirectory(root.resolve("30"));
+
+        assertEquals(Arrays.asList(30L, 20L, 10L),
+                store.getAllVersions());
+    }
+
+    /**
+     * getAllVersions()
+     *
+     * Error equivalence class:
+     * A ".version" marker has a corresponding existing data path,
+     * but its name cannot be parsed as a long.
+     *
+     * Expected: RuntimeException.
+     *
+     * Also verifies that an invalid marker without its data path
+     * is ignored rather than parsed.
+     */
+    @Test
+    void testGetAllVersionsInvalidVersionNameThrowsException()
+            throws IOException {
+
+        Path root = tempDir.resolve("invalidNames");
+        Files.createDirectory(root);
+
+        VersionedStore store =
+                new VersionedStore(root.toString(), false);
+
+        createFinishedVersion(root, 10L);
+
+        // Invalid marker without data path: ignored.
+        Files.createFile(root.resolve("abc.version"));
+
+        assertEquals(Collections.singletonList(10L),
+                store.getAllVersions());
+
+        // Corresponding data path now exists: invalid version.
+        Files.createDirectory(root.resolve("abc"));
+
+        RuntimeException exception = assertThrows(
+                RuntimeException.class,
+                store::getAllVersions
+        );
+
+        assertTrue(exception.getMessage().contains(
+                "is not a valid version"));
+    }
+
+    /**
+     * getAllVersions()
+     *
+     * Error equivalence classes:
+     * - Numeric version greater than Long.MAX_VALUE.
+     * - Numeric version less than Long.MIN_VALUE.
+     *
+     * Boundary values:
+     * Long.MAX_VALUE + 1
+     * Long.MIN_VALUE - 1
+     *
+     * Expected: RuntimeException for numeric overflow.
+     */
+    @Test
+    void testGetAllVersionsOutOfRangeVersionIdentifiers()
+            throws IOException {
+
+        Path upperRoot = tempDir.resolve("upperOverflow");
+        Files.createDirectory(upperRoot);
+
+        VersionedStore upperStore =
+                new VersionedStore(upperRoot.toString(), false);
+
+        createFinishedVersionWithName(
+                upperRoot, "9223372036854775808");
+
+        RuntimeException upperException = assertThrows(
+                RuntimeException.class,
+                upperStore::getAllVersions
+        );
+
+        assertTrue(upperException.getMessage().contains(
+                "is not a valid version"));
+
+        Path lowerRoot = tempDir.resolve("lowerOverflow");
+        Files.createDirectory(lowerRoot);
+
+        VersionedStore lowerStore =
+                new VersionedStore(lowerRoot.toString(), false);
+
+        createFinishedVersionWithName(
+                lowerRoot, "-9223372036854775809");
+
+        RuntimeException lowerException = assertThrows(
+                RuntimeException.class,
+                lowerStore::getAllVersions
+        );
+
+        assertTrue(lowerException.getMessage().contains(
+                "is not a valid version"));
+    }
+
+    /**
+     * mostRecentVersion(long maxVersion)
+     *
+     * Object-state equivalence class:
+     * No completed versions exist.
+     *
+     * Parameter equivalence classes:
+     * - Negative maximum.
+     * - Zero maximum.
+     * - Positive maximum.
+     * - Minimum possible long.
+     * - Maximum possible long.
+     *
+     * Expected: null for every maximum when the store is empty.
+     */
+    @Test
+    void testMostRecentVersionEmptyStoreAllMaxBoundaries()
+            throws IOException {
+
+        Path root = tempDir.resolve("emptyRecent");
+        Files.createDirectory(root);
+
+        VersionedStore store =
+                new VersionedStore(root.toString(), false);
+
+        assertAll(
+                () -> assertNull(
+                        store.mostRecentVersion(Long.MIN_VALUE)),
+                () -> assertNull(
+                        store.mostRecentVersion(-1L)),
+                () -> assertNull(
+                        store.mostRecentVersion(0L)),
+                () -> assertNull(
+                        store.mostRecentVersion(1L)),
+                () -> assertNull(
+                        store.mostRecentVersion(Long.MAX_VALUE))
+        );
+    }
+
+    /**
+     * mostRecentVersion(long maxVersion)
+     *
+     * Object-state equivalence classes:
+     * - Exactly one completed version.
+     * - Multiple completed versions.
+     *
+     * Parameter equivalence classes:
+     * - maxVersion below the oldest version.
+     * - maxVersion equal to the oldest version.
+     * - maxVersion between two existing versions.
+     * - maxVersion equal to an intermediate version.
+     * - maxVersion equal to the newest version.
+     * - maxVersion above the newest version.
+     *
+     * Boundary values around versions 10, 20 and 30.
+     *
+     * Expected: greatest completed version <= maxVersion,
+     * or null when no qualifying version exists.
+     */
+    @Test
+    void testMostRecentVersionSelectionAndBoundaries()
+            throws IOException {
+
+        Path root = tempDir.resolve("selection");
+        Files.createDirectory(root);
+
+        VersionedStore store =
+                new VersionedStore(root.toString(), false);
+
+        createFinishedVersion(root, 20L);
+
+        // Single-version state.
+        assertAll(
+                () -> assertNull(store.mostRecentVersion(19L)),
+                () -> assertEquals(
+                        Long.valueOf(20L),
+                        store.mostRecentVersion(20L)),
+                () -> assertEquals(
+                        Long.valueOf(20L),
+                        store.mostRecentVersion(21L))
+        );
+
+        createFinishedVersion(root, 10L);
+        createFinishedVersion(root, 30L);
+
+        // Multiple-version state.
+        assertAll(
+                () -> assertNull(
+                        store.mostRecentVersion(9L),
+                        "Below oldest version"),
+
+                () -> assertEquals(
+                        Long.valueOf(10L),
+                        store.mostRecentVersion(10L),
+                        "Exactly oldest version"),
+
+                () -> assertEquals(
+                        Long.valueOf(10L),
+                        store.mostRecentVersion(11L),
+                        "Immediately above oldest version"),
+
+                () -> assertEquals(
+                        Long.valueOf(10L),
+                        store.mostRecentVersion(19L),
+                        "Immediately below intermediate version"),
+
+                () -> assertEquals(
+                        Long.valueOf(20L),
+                        store.mostRecentVersion(20L),
+                        "Exactly intermediate version"),
+
+                () -> assertEquals(
+                        Long.valueOf(20L),
+                        store.mostRecentVersion(21L),
+                        "Immediately above intermediate version"),
+
+                () -> assertEquals(
+                        Long.valueOf(20L),
+                        store.mostRecentVersion(29L),
+                        "Immediately below newest version"),
+
+                () -> assertEquals(
+                        Long.valueOf(30L),
+                        store.mostRecentVersion(30L),
+                        "Exactly newest version"),
+
+                () -> assertEquals(
+                        Long.valueOf(30L),
+                        store.mostRecentVersion(31L),
+                        "Immediately above newest version"),
+
+                () -> assertEquals(
+                        Long.valueOf(30L),
+                        store.mostRecentVersion(Long.MAX_VALUE),
+                        "Maximum possible upper bound")
+        );
+    }
+
+    /**
+     * mostRecentVersion(long maxVersion)
+     *
+     * Object-state equivalence class:
+     * Store containing negative, zero and positive versions.
+     *
+     * Parameter equivalence classes:
+     * - Negative maximum below every stored version.
+     * - Negative maximum matching an existing version.
+     * - Negative maximum between existing versions.
+     * - Zero maximum.
+     * - Positive maximum.
+     *
+     * Boundaries: -11, -10, -9, -1, 0, 1, 5.
+     *
+     * Expected: correct numeric comparison across zero.
+     */
+    @Test
+    void testMostRecentVersionNegativeAndZeroBoundaries()
+            throws IOException {
+
+        Path root = tempDir.resolve("negativeVersions");
+        Files.createDirectory(root);
+
+        VersionedStore store =
+                new VersionedStore(root.toString(), false);
+
+        createFinishedVersion(root, -10L);
+        createFinishedVersion(root, -1L);
+        createFinishedVersion(root, 0L);
+        createFinishedVersion(root, 5L);
+
+        assertAll(
+                () -> assertNull(
+                        store.mostRecentVersion(-11L)),
+
+                () -> assertEquals(
+                        Long.valueOf(-10L),
+                        store.mostRecentVersion(-10L)),
+
+                () -> assertEquals(
+                        Long.valueOf(-10L),
+                        store.mostRecentVersion(-9L)),
+
+                () -> assertEquals(
+                        Long.valueOf(-1L),
+                        store.mostRecentVersion(-1L)),
+
+                () -> assertEquals(
+                        Long.valueOf(0L),
+                        store.mostRecentVersion(0L)),
+
+                () -> assertEquals(
+                        Long.valueOf(0L),
+                        store.mostRecentVersion(1L)),
+
+                () -> assertEquals(
+                        Long.valueOf(5L),
+                        store.mostRecentVersion(5L))
+        );
+    }
+
+    /**
+     * mostRecentVersion(long maxVersion)
+     *
+     * Object-state equivalence classes:
+     * - Versions at the minimum and maximum long boundaries.
+     * - Completed and incomplete versions mixed together.
+     * - Store containing an invalid completed version identifier.
+     *
+     * Parameter boundaries:
+     * Long.MIN_VALUE, Long.MIN_VALUE + 1,
+     * Long.MAX_VALUE - 1, Long.MAX_VALUE.
+     *
+     * Expected:
+     * - Correct selection at extreme numeric boundaries.
+     * - Incomplete versions are ignored.
+     * - Invalid completed versions propagate RuntimeException.
+     */
+    @Test
+    void testMostRecentVersionExtremeBoundariesAndInvalidState()
+            throws IOException {
+
+        Path root = tempDir.resolve("extremeRecent");
+        Files.createDirectory(root);
+
+        VersionedStore store =
+                new VersionedStore(root.toString(), false);
+
+        createFinishedVersion(root, Long.MIN_VALUE);
+        createFinishedVersion(root, 0L);
+        createFinishedVersion(root, Long.MAX_VALUE);
+
+        // Incomplete version: data exists but marker is missing.
+        Files.createDirectory(root.resolve("100"));
+
+        assertAll(
+                () -> assertEquals(
+                        Long.valueOf(Long.MIN_VALUE),
+                        store.mostRecentVersion(Long.MIN_VALUE)),
+
+                () -> assertEquals(
+                        Long.valueOf(Long.MIN_VALUE),
+                        store.mostRecentVersion(Long.MIN_VALUE + 1)),
+
+                () -> assertEquals(
+                        Long.valueOf(0L),
+                        store.mostRecentVersion(Long.MAX_VALUE - 1)),
+
+                () -> assertEquals(
+                        Long.valueOf(Long.MAX_VALUE),
+                        store.mostRecentVersion(Long.MAX_VALUE)),
+
+                () -> assertEquals(
+                        Long.valueOf(0L),
+                        store.mostRecentVersion(100L),
+                        "Incomplete version 100 must be ignored")
+        );
+
+        // Introduce an invalid completed version.
+        Files.createDirectory(root.resolve("notANumber"));
+        Files.createFile(root.resolve("notANumber.version"));
+
+        // mostRecentVersion delegates to getAllVersions,
+        // so malformed completed versions must propagate the error.
+        RuntimeException exception = assertThrows(
+                RuntimeException.class,
+                () -> store.mostRecentVersion(Long.MAX_VALUE)
+        );
+
+        assertTrue(exception.getMessage().contains(
+                "is not a valid version"));
+    }
+}
+
+// ###Test END##

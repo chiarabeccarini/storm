@@ -1,0 +1,21 @@
+The test file compiles, but these tests fail:
+
+Tests run: 10, Failures: 7, Errors: 0, Skipped: 0
+VersionedStoreLLMZeroShotNoSourceTest.testGetAllVersionsAfterDeletion:99 Deleted versions should not appear in getAllVersions ==> expected: <[300, 100]> but was: <[]>
+VersionedStoreLLMZeroShotNoSourceTest.testGetAllVersionsExcludesFailedVersion:117 Failed versions should not appear in the version list ==> expected: <[100]> but was: <[]>
+VersionedStoreLLMZeroShotNoSourceTest.testGetAllVersionsSortedDescending:80 Versions must be sorted from most recent to oldest ==> expected: <[500, 400, 300, 200, 100]> but was: <[]>
+VersionedStoreLLMZeroShotNoSourceTest.testGetAllVersionsWithSingleVersion:62 expected: <[100]> but was: <[]>
+VersionedStoreLLMZeroShotNoSourceTest.testMostRecentVersionBoundaryAndDeletion:229 expected: <[9223372036854775807, 1000, 100, 1]> but was: <[]>
+VersionedStoreLLMZeroShotNoSourceTest.testMostRecentVersionExactMaximumMatch:171 Multiple Failures (3 failures)
+org.opentest4j.AssertionFailedError: expected: <100> but was: <null>
+org.opentest4j.AssertionFailedError: expected: <200> but was: <null>
+org.opentest4j.AssertionFailedError: expected: <300> but was: <null>
+VersionedStoreLLMZeroShotNoSourceTest.testMostRecentVersionWithinMaximum:145 Multiple Failures (4 failures)
+org.opentest4j.AssertionFailedError: expected: <100> but was: <null>
+org.opentest4j.AssertionFailedError: expected: <200> but was: <null>
+org.opentest4j.AssertionFailedError: expected: <300> but was: <null>
+org.opentest4j.AssertionFailedError: expected: <400> but was: <null>
+
+Fix these tests.
+Write the corrected test file in full in your answer, in a single code block.
+Do not search the web.

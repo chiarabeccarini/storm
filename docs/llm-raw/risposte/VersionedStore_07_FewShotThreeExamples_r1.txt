@@ -1,0 +1,164 @@
+package org.apache.storm.utils.llm;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.List;
+
+import org.apache.storm.utils.VersionedStore;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+class VersionedStoreLLMFewShotThreeExamplesTest {
+
+    @TempDir
+    Path workDir;
+
+    // ==================== getAllVersions() ====================
+
+    @Test
+    void gv1EmptyStoreReturnsEmptyList() throws IOException {
+        VersionedStore store = baseStore();
+
+        assertEquals(List.of(), store.getAllVersions());
+    }
+
+    @Test
+    void gv2OneSucceededVersion() throws IOException {
+        VersionedStore store = storeWithSucceededVersions(5);
+
+        assertEquals(List.of(5L), store.getAllVersions());
+    }
+
+    @Test
+    void gv3MultipleVersionsAreSortedDescending() throws IOException {
+        VersionedStore store = storeWithSucceededVersions(3, 10, 1, 7, 5);
+
+        assertEquals(List.of(10L, 7L, 5L, 3L, 1L),
+                store.getAllVersions());
+    }
+
+    @Test
+    void gv4UnfinishedAndOrphanedVersionsAreExcluded() throws IOException {
+        VersionedStore store = storeWithSucceededVersions(2, 5);
+
+        // Version directory without a success token.
+        createVersionWithContent(store, 8);
+
+        // Success token without the corresponding version directory.
+        Files.createFile(workDir.resolve("12.version"));
+
+        // Unrelated files must not be considered versions.
+        Files.createFile(workDir.resolve("notes.txt"));
+        Files.createFile(workDir.resolve("15.tmp"));
+
+        assertEquals(List.of(5L, 2L), store.getAllVersions());
+    }
+
+    @Test
+    void gv5InvalidVersionTokenThrowsException() throws IOException {
+        VersionedStore store = baseStore();
+
+        // A token with a nonnumeric name and a matching directory.
+        Files.createDirectory(workDir.resolve("invalid"));
+        Files.createFile(workDir.resolve("invalid.version"));
+
+        assertThrows(RuntimeException.class, store::getAllVersions);
+    }
+
+    // ==================== mostRecentVersion(long) ====================
+
+    @Test
+    void mv1EmptyStoreReturnsNull() throws IOException {
+        VersionedStore store = baseStore();
+
+        assertNull(store.mostRecentVersion(10));
+    }
+
+    @Test
+    void mv2MaxEqualToVersionIsIncluded() throws IOException {
+        VersionedStore store = storeWithSucceededVersions(2, 5);
+
+        assertEquals(5L, store.mostRecentVersion(5));
+    }
+
+    @Test
+    void mv3MaxBetweenVersionsReturnsHighestEligibleVersion()
+            throws IOException {
+        VersionedStore store = storeWithSucceededVersions(2, 5, 10, 20);
+
+        assertEquals(10L, store.mostRecentVersion(15));
+        assertEquals(5L, store.mostRecentVersion(7));
+        assertEquals(2L, store.mostRecentVersion(3));
+    }
+
+    @Test
+    void mv4MaxBelowAllVersions() throws IOException {
+        VersionedStore store = storeWithSucceededVersions(2, 5);
+
+        assertNull(store.mostRecentVersion(1));
+    }
+
+    @Test
+    void mv5BoundaryValuesAndUnfinishedVersions() throws IOException {
+        VersionedStore store = storeWithSucceededVersions(
+                Long.MIN_VALUE, 0, 5, Long.MAX_VALUE);
+
+        // An unfinished version must not affect the result.
+        createVersionWithContent(store, 10);
+
+        // The maximum possible long value is included.
+        assertEquals(Long.MAX_VALUE,
+                store.mostRecentVersion(Long.MAX_VALUE));
+
+        // The unfinished version 10 is ignored.
+        assertEquals(5L, store.mostRecentVersion(10));
+
+        // Zero is a valid version and an inclusive boundary.
+        assertEquals(0L, store.mostRecentVersion(0));
+
+        // Negative maximum values are supported.
+        assertEquals(Long.MIN_VALUE,
+                store.mostRecentVersion(-1));
+
+        // The minimum possible long value is included.
+        assertEquals(Long.MIN_VALUE,
+                store.mostRecentVersion(Long.MIN_VALUE));
+    }
+
+    // ==================== Helper Methods ====================
+
+    private VersionedStore baseStore() throws IOException {
+        return new VersionedStore(workDir.toString(), false);
+    }
+
+    private VersionedStore storeWithSucceededVersions(long... versions)
+            throws IOException {
+        VersionedStore store = baseStore();
+
+        for (long version : versions) {
+            addSucceededVersion(store, version);
+        }
+
+        return store;
+    }
+
+    private static String createVersionWithContent(
+            VersionedStore store, long version) throws IOException {
+
+        String versionPath = store.createVersion(version);
+        Files.createDirectory(Path.of(versionPath));
+
+        return versionPath;
+    }
+
+    private static void addSucceededVersion(
+            VersionedStore store, long version) throws IOException {
+
+        store.succeedVersion(createVersionWithContent(store, version));
+    }
+}
