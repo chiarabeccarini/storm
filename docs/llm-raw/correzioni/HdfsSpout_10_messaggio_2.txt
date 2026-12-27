@@ -1,0 +1,20 @@
+The test file does not compile. These are the compiler errors:
+
+HdfsSpoutLLMToTTest.java:[5,35] org.apache.storm.hdfs.spout.FileReader is not public in org.apache.storm.hdfs.spout; cannot be accessed from outside package
+HdfsSpoutLLMToTTest.java:[234,9] org.apache.storm.hdfs.spout.FileReader is not public in org.apache.storm.hdfs.spout; cannot be accessed from outside package
+HdfsSpoutLLMToTTest.java:[234,34] org.apache.storm.hdfs.spout.FileReader is not public in org.apache.storm.hdfs.spout; cannot be accessed from outside package
+HdfsSpoutLLMToTTest.java:[266,9] org.apache.storm.hdfs.spout.FileReader is not public in org.apache.storm.hdfs.spout; cannot be accessed from outside package
+HdfsSpoutLLMToTTest.java:[266,34] org.apache.storm.hdfs.spout.FileReader is not public in org.apache.storm.hdfs.spout; cannot be accessed from outside package
+HdfsSpoutLLMToTTest.java:[308,9] org.apache.storm.hdfs.spout.FileReader is not public in org.apache.storm.hdfs.spout; cannot be accessed from outside package
+HdfsSpoutLLMToTTest.java:[308,34] org.apache.storm.hdfs.spout.FileReader is not public in org.apache.storm.hdfs.spout; cannot be accessed from outside package
+HdfsSpoutLLMToTTest.java:[365,9] org.apache.storm.hdfs.spout.FileReader is not public in org.apache.storm.hdfs.spout; cannot be accessed from outside package
+HdfsSpoutLLMToTTest.java:[365,34] org.apache.storm.hdfs.spout.FileReader is not public in org.apache.storm.hdfs.spout; cannot be accessed from outside package
+HdfsSpoutLLMToTTest.java:[386,9] org.apache.storm.hdfs.spout.FileReader is not public in org.apache.storm.hdfs.spout; cannot be accessed from outside package
+HdfsSpoutLLMToTTest.java:[386,34] org.apache.storm.hdfs.spout.FileReader is not public in org.apache.storm.hdfs.spout; cannot be accessed from outside package
+HdfsSpoutLLMToTTest.java:[421,9] org.apache.storm.hdfs.spout.FileReader is not public in org.apache.storm.hdfs.spout; cannot be accessed from outside package
+HdfsSpoutLLMToTTest.java:[421,34] org.apache.storm.hdfs.spout.FileReader is not public in org.apache.storm.hdfs.spout; cannot be accessed from outside package
+HdfsSpoutLLMToTTest.java:[461,31] org.apache.storm.hdfs.spout.FileReader is not public in org.apache.storm.hdfs.spout; cannot be accessed from outside package
+
+Fix the errors.
+Write the corrected test file in full in your answer, in a single code block.
+Do not search the web.

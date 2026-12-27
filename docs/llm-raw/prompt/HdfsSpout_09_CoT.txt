@@ -1,0 +1,17 @@
+As a professional software tester who writes Java test methods, generate a complete JUnit 5 test file (HdfsSpoutLLMCoTTest.java) to comprehensively test the following methods of the class named HdfsSpout:
+- open(Map<String, Object> conf, TopologyContext context, SpoutOutputCollector collector)
+- nextTuple()
+
+Follow these steps in order, and write the result of each step before moving on to the next one:
+1. Extract and list the signatures of the two methods above
+2. For each method, generate a basic JUnit 5 test case that checks the method's functionality
+3. Given the source code of the class and the listed methods, identify potential edge cases and exception handling scenarios that should be tested
+4. Generate JUnit 5 test cases that specifically test for the identified edge cases and exceptions
+5. Merge all the individual test cases into a complete JUnit 5 test file HdfsSpoutLLMCoTTest.java
+
+The source code of the class is in the attached file HdfsSpout.java.
+The test class must be in the package org.apache.storm.hdfs.spout.llm.
+The only test libraries available are JUnit 5 and Mockito.
+Write at most 10 test methods in total.
+Write the final test file in full in your answer, in a single code block.
+Do not search the web: use only the information in this message and in the attached file.

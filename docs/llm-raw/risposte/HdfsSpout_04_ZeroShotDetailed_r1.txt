@@ -1,0 +1,783 @@
+// ###Test START##
+package org.apache.storm.hdfs.spout.llm;
+
+import org.apache.hadoop.fs.Path;
+import org.apache.storm.Config;
+import org.apache.storm.hdfs.spout.Configs;
+import org.apache.storm.hdfs.spout.FileOffset;
+import org.apache.storm.hdfs.spout.FileReader;
+import org.apache.storm.hdfs.spout.HdfsSpout;
+import org.apache.storm.spout.SpoutOutputCollector;
+import org.apache.storm.task.TopologyContext;
+
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+import org.mockito.ArgumentCaptor;
+
+import java.io.IOException;
+import java.lang.reflect.Field;
+import java.nio.file.Files;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+
+import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.ArgumentMatchers.*;
+import static org.mockito.Mockito.*;
+
+/**
+ * Tests for HdfsSpout.open() and HdfsSpout.nextTuple().
+ *
+ * Equivalence classes covered:
+ *
+ * open():
+ * - Configuration map: null, empty, valid, missing required entries,
+ *   malformed values, and boundary values.
+ * - HDFS URI: absent, supplied through configuration, supplied through
+ *   setter, and invalid.
+ * - Reader type: absent, supported, case-insensitive, and unsupported.
+ * - Directories: absent, existing, nonexistent, and regular file.
+ * - ACK executors: absent, zero, negative, and positive.
+ * - Commit frequency: negative, zero, and positive.
+ * - Maximum outstanding: zero and positive.
+ * - Optional configuration: default and explicitly supplied.
+ *
+ * nextTuple():
+ * - Retry queue: empty and nonempty.
+ * - ACK mode: enabled and disabled.
+ * - Outstanding tuples: below limit and at limit.
+ * - Reader: available, exhausted, and throwing IOException.
+ * - Reader output: non-null tuple and null.
+ * - File completion: complete and incomplete.
+ * - Output stream: default and named.
+ * - Tuple counter: initial value and successive values.
+ *
+ * Only JUnit 5 and Mockito are used as test libraries.
+ */
+public class HdfsSpoutLLMZeroShotDetailedTest {
+
+    @TempDir
+    java.nio.file.Path tempDir;
+
+    private HdfsSpout spout;
+    private TopologyContext context;
+    private SpoutOutputCollector collector;
+    private Map<String, Object> conf;
+
+    @BeforeEach
+    void setUp() {
+        spout = new HdfsSpout();
+        context = mock(TopologyContext.class);
+        collector = mock(SpoutOutputCollector.class);
+
+        when(context.getThisTaskId()).thenReturn(1);
+        when(context.getThisComponentId()).thenReturn("test-hdfs-spout");
+
+        conf = new HashMap<>();
+
+        conf.put(Configs.HDFS_URI, "file:///");
+        conf.put(Configs.READER_TYPE, Configs.TEXT);
+        conf.put(Configs.SOURCE_DIR,
+                tempDir.resolve("source").toString());
+        conf.put(Configs.ARCHIVE_DIR,
+                tempDir.resolve("archive").toString());
+        conf.put(Configs.BAD_DIR,
+                tempDir.resolve("bad").toString());
+        conf.put(Configs.LOCK_DIR,
+                tempDir.resolve("locks").toString());
+
+        conf.put(Config.TOPOLOGY_ACKER_EXECUTORS, 0);
+    }
+
+    @AfterEach
+    void tearDown() {
+        if (spout != null) {
+            try {
+                spout.close();
+            } catch (Exception ignored) {
+                // open() may have failed before initializing its timer.
+            }
+        }
+    }
+
+    private void openSpout() {
+        spout.open(conf, context, collector);
+    }
+
+    private void setField(String name, Object value) throws Exception {
+        Field field = HdfsSpout.class.getDeclaredField(name);
+        field.setAccessible(true);
+        field.set(spout, value);
+    }
+
+    private Object getField(String name) throws Exception {
+        Field field = HdfsSpout.class.getDeclaredField(name);
+        field.setAccessible(true);
+        return field.get(spout);
+    }
+
+    private void prepareReader(FileReader reader) throws Exception {
+        setField("reader", reader);
+        setField("fileReadCompletely", false);
+    }
+
+    private FileReader mockReader() {
+        FileReader reader = mock(FileReader.class);
+
+        when(reader.getFilePath())
+                .thenReturn(new Path(
+                        tempDir.resolve("source/test.txt.inprogress")
+                                .toString()));
+
+        when(reader.getFileOffset())
+                .thenReturn(mock(FileOffset.class));
+
+        return reader;
+    }
+
+    /**
+     * EC: null configuration, empty configuration, missing HDFS URI.
+     *
+     * Boundary: no configuration entries versus one required entry.
+     */
+    @Test
+    void testOpenNullEmptyAndMissingHdfsUri() {
+        assertThrows(
+                NullPointerException.class,
+                () -> spout.open(null, context, collector)
+        );
+
+        RuntimeException emptyException = assertThrows(
+                RuntimeException.class,
+                () -> spout.open(
+                        Collections.emptyMap(), context, collector)
+        );
+
+        assertTrue(
+                emptyException.getMessage().contains("HDFS Uri not set")
+        );
+
+        Map<String, Object> missingUri = new HashMap<>(conf);
+        missingUri.remove(Configs.HDFS_URI);
+
+        RuntimeException missingException = assertThrows(
+                RuntimeException.class,
+                () -> spout.open(missingUri, context, collector)
+        );
+
+        assertTrue(
+                missingException.getMessage().contains("HDFS Uri not set")
+        );
+    }
+
+    /**
+     * EC: valid configuration and valid preconfigured object state.
+     *
+     * Checks:
+     * - Configuration values are accepted.
+     * - Setter values take precedence over map values.
+     * - Missing directories are created.
+     * - Default lock directory is generated.
+     * - Collector and component ID are initialized.
+     * - ACK mode defaults to enabled when not explicitly configured.
+     */
+    @Test
+    void testOpenValidConfigurationAndSetterPrecedence()
+            throws Exception {
+
+        java.nio.file.Path customSource =
+                tempDir.resolve("custom-source");
+
+        java.nio.file.Path customArchive =
+                tempDir.resolve("custom-archive");
+
+        java.nio.file.Path customBad =
+                tempDir.resolve("custom-bad");
+
+        Files.createDirectories(customSource);
+
+        spout.setHdfsUri("file:///")
+                .setReaderType(Configs.TEXT)
+                .setSourceDir(customSource.toString())
+                .setArchiveDir(customArchive.toString())
+                .setBadFilesDir(customBad.toString())
+                .withOutputFields("value");
+
+        conf.put(Configs.HDFS_URI, "invalid-uri");
+        conf.put(Configs.SOURCE_DIR, "/ignored-source");
+        conf.put(Configs.ARCHIVE_DIR, "/ignored-archive");
+        conf.put(Configs.BAD_DIR, "/ignored-bad");
+
+        conf.remove(Configs.LOCK_DIR);
+        conf.remove(Config.TOPOLOGY_ACKER_EXECUTORS);
+
+        openSpout();
+
+        assertSame(collector, spout.getCollector());
+
+        assertEquals("file:///", getField("hdfsUri"));
+        assertEquals(Configs.TEXT, getField("readerType"));
+
+        assertEquals(customSource.toString(),
+                getField("sourceDir"));
+
+        assertTrue(Files.isDirectory(customArchive));
+        assertTrue(Files.isDirectory(customBad));
+
+        assertEquals(
+                new Path(customSource.toString()
+                        + Path.SEPARATOR
+                        + Configs.DEFAULT_LOCK_DIR),
+                spout.getLockDirPath()
+        );
+
+        assertTrue(Files.isDirectory(
+                java.nio.file.Paths.get(
+                        spout.getLockDirPath().toUri().getPath())
+        ));
+
+        assertEquals("test-hdfs-spout", getField("spoutId"));
+
+        assertEquals(Boolean.TRUE, getField("ackEnabled"));
+
+        assertNotNull(getField("tracker"));
+        assertNotNull(getField("hdfs"));
+        assertNotNull(getField("hdfsConfig"));
+        assertNotNull(getField("commitTimer"));
+    }
+
+    /**
+     * EC: missing required reader and directory settings.
+     *
+     * Boundary: each required setting is removed individually
+     * while all preceding required settings remain valid.
+     */
+    @Test
+    void testOpenMissingReaderAndRequiredDirectories() {
+
+        Map<String, Object> missingReader = new HashMap<>(conf);
+        missingReader.remove(Configs.READER_TYPE);
+
+        assertThrows(
+                NullPointerException.class,
+                () -> spout.open(missingReader, context, collector)
+        );
+
+        String[] requiredDirectories = {
+                Configs.SOURCE_DIR,
+                Configs.ARCHIVE_DIR,
+                Configs.BAD_DIR
+        };
+
+        for (String missingKey : requiredDirectories) {
+            HdfsSpout candidate = new HdfsSpout();
+
+            Map<String, Object> candidateConf =
+                    new HashMap<>(conf);
+
+            candidateConf.remove(missingKey);
+
+            try {
+                RuntimeException exception = assertThrows(
+                        RuntimeException.class,
+                        () -> candidate.open(
+                                candidateConf, context, collector)
+                );
+
+                assertTrue(
+                        exception.getMessage().contains(
+                                missingKey + " setting is required"),
+                        "Expected validation failure for " + missingKey
+                );
+            } finally {
+                candidate.close();
+            }
+        }
+    }
+
+    /**
+     * EC: valid and invalid reader types, invalid URI,
+     * and directory paths referring to regular files.
+     */
+    @Test
+    void testOpenInvalidReaderUriAndDirectoryTypes()
+            throws Exception {
+
+        Map<String, Object> invalidReader = new HashMap<>(conf);
+        invalidReader.put(
+                Configs.READER_TYPE,
+                "non.existent.ReaderImplementation"
+        );
+
+        assertThrows(
+                IllegalArgumentException.class,
+                () -> spout.open(invalidReader, context, collector)
+        );
+
+        HdfsSpout invalidUriSpout = new HdfsSpout();
+
+        Map<String, Object> invalidUri = new HashMap<>(conf);
+        invalidUri.put(Configs.HDFS_URI, "://invalid uri");
+
+        try {
+            assertThrows(
+                    IllegalArgumentException.class,
+                    () -> invalidUriSpout.open(
+                            invalidUri, context, collector)
+            );
+        } finally {
+            invalidUriSpout.close();
+        }
+
+        java.nio.file.Path regularFile =
+                tempDir.resolve("not-a-directory");
+
+        Files.createFile(regularFile);
+
+        String[] directoryKeys = {
+                Configs.ARCHIVE_DIR,
+                Configs.BAD_DIR,
+                Configs.LOCK_DIR
+        };
+
+        for (String key : directoryKeys) {
+            HdfsSpout candidate = new HdfsSpout();
+
+            Map<String, Object> candidateConf =
+                    new HashMap<>(conf);
+
+            candidateConf.put(key, regularFile.toString());
+
+            try {
+                RuntimeException exception = assertThrows(
+                        RuntimeException.class,
+                        () -> candidate.open(
+                                candidateConf, context, collector)
+                );
+
+                assertTrue(
+                        exception.getMessage().contains(
+                                "directory is a file")
+                );
+            } finally {
+                candidate.close();
+            }
+        }
+    }
+
+    /**
+     * EC: optional numeric configuration values.
+     *
+     * Boundaries:
+     * - Commit frequency seconds: -1, 0, 1.
+     * - ACK executors: -1, 0, 1.
+     * - Maximum outstanding: 0, 1.
+     * - Commit frequency count: 0, 1.
+     *
+     * Invalid numeric strings must produce NumberFormatException.
+     */
+    @Test
+    void testOpenNumericConfigurationBoundaries()
+            throws Exception {
+
+        for (int invalidSeconds : new int[]{-1, 0}) {
+            HdfsSpout candidate = new HdfsSpout();
+
+            Map<String, Object> candidateConf =
+                    new HashMap<>(conf);
+
+            candidateConf.put(
+                    Configs.COMMIT_FREQ_SEC, invalidSeconds);
+
+            try {
+                RuntimeException exception = assertThrows(
+                        RuntimeException.class,
+                        () -> candidate.open(
+                                candidateConf, context, collector)
+                );
+
+                assertTrue(
+                        exception.getMessage().contains(
+                                "setting must be greater than 0")
+                );
+            } finally {
+                candidate.close();
+            }
+        }
+
+        String[] numericKeys = {
+                Configs.LOCK_TIMEOUT,
+                Configs.COMMIT_FREQ_COUNT,
+                Configs.COMMIT_FREQ_SEC,
+                Configs.MAX_OUTSTANDING,
+                Config.TOPOLOGY_ACKER_EXECUTORS
+        };
+
+        for (String key : numericKeys) {
+            HdfsSpout candidate = new HdfsSpout();
+
+            Map<String, Object> candidateConf =
+                    new HashMap<>(conf);
+
+            candidateConf.put(key, "not-an-integer");
+
+            try {
+                assertThrows(
+                        NumberFormatException.class,
+                        () -> candidate.open(
+                                candidateConf, context, collector),
+                        "Expected invalid numeric value for " + key
+                );
+            } finally {
+                candidate.close();
+            }
+        }
+
+        conf.put(Configs.COMMIT_FREQ_SEC, 1);
+        conf.put(Configs.COMMIT_FREQ_COUNT, 0);
+        conf.put(Configs.MAX_OUTSTANDING, 1);
+        conf.put(Configs.LOCK_TIMEOUT, 1);
+        conf.put(Config.TOPOLOGY_ACKER_EXECUTORS, 1);
+        conf.put(Configs.CLOCKS_INSYNC, "false");
+
+        openSpout();
+
+        assertEquals(1, getField("commitFrequencySec"));
+        assertEquals(0, getField("commitFrequencyCount"));
+        assertEquals(1, getField("maxOutstanding"));
+        assertEquals(1, getField("lockTimeoutSec"));
+        assertEquals(Boolean.TRUE, getField("ackEnabled"));
+        assertEquals(Boolean.FALSE, getField("clocksInSync"));
+    }
+
+    /**
+     * EC: nextTuple() with a nonempty retry queue.
+     *
+     * A failed tuple must be emitted again before reading
+     * another record.
+     *
+     * Also verifies that a named output stream is respected.
+     */
+    @Test
+    void testNextTupleRetriesFailedTupleBeforeReadingNewData()
+            throws Exception {
+
+        conf.put(Config.TOPOLOGY_ACKER_EXECUTORS, 1);
+
+        spout.withOutputStream("custom-stream");
+
+        openSpout();
+
+        FileReader reader = mockReader();
+
+        List<Object> firstTuple =
+                Arrays.<Object>asList("first", 10);
+
+        List<Object> secondTuple =
+                Arrays.<Object>asList("second", 20);
+
+        when(reader.next())
+                .thenReturn(firstTuple, secondTuple);
+
+        prepareReader(reader);
+
+        spout.nextTuple();
+
+        ArgumentCaptor<Object> messageIdCaptor =
+                ArgumentCaptor.forClass(Object.class);
+
+        verify(collector).emit(
+                eq("custom-stream"),
+                eq(firstTuple),
+                messageIdCaptor.capture()
+        );
+
+        Object firstMessageId = messageIdCaptor.getValue();
+
+        assertNotNull(firstMessageId);
+
+        spout.fail(firstMessageId);
+
+        clearInvocations(collector, reader);
+
+        spout.nextTuple();
+
+        verify(collector).emit(
+                eq("custom-stream"),
+                eq(firstTuple),
+                same(firstMessageId)
+        );
+
+        verify(reader, never()).next();
+
+        assertEquals(1L, getField("tupleCounter"));
+
+        spout.nextTuple();
+
+        verify(collector).emit(
+                eq("custom-stream"),
+                eq(secondTuple),
+                any()
+        );
+
+        assertEquals(2L, getField("tupleCounter"));
+    }
+
+    /**
+     * EC: ACK mode enabled with outstanding tuple limit reached.
+     *
+     * Boundaries:
+     * - maxOutstanding = 0, tracker size = 0.
+     * - maxOutstanding = 1, tracker size = 0.
+     *
+     * At the limit, no tuple must be read or emitted.
+     * Below the limit, processing is permitted.
+     */
+    @Test
+    void testNextTupleOutstandingLimitBoundary()
+            throws Exception {
+
+        conf.put(Config.TOPOLOGY_ACKER_EXECUTORS, 1);
+        conf.put(Configs.MAX_OUTSTANDING, 0);
+
+        openSpout();
+
+        FileReader reader = mockReader();
+
+        List<Object> tuple =
+                Collections.<Object>singletonList("data");
+
+        when(reader.next()).thenReturn(tuple);
+
+        prepareReader(reader);
+
+        spout.nextTuple();
+
+        verify(reader, never()).next();
+        verifyNoInteractions(collector);
+
+        assertEquals(0L, getField("tupleCounter"));
+
+        setField("maxOutstanding", 1);
+
+        spout.nextTuple();
+
+        verify(reader, times(1)).next();
+
+        verify(collector).emit(
+                eq(tuple),
+                any()
+        );
+
+        assertEquals(1L, getField("tupleCounter"));
+
+        clearInvocations(reader, collector);
+
+        setField("maxOutstanding", 0);
+
+        spout.nextTuple();
+
+        verify(reader, never()).next();
+        verifyNoInteractions(collector);
+    }
+
+    /**
+     * EC: normal tuple processing with ACK mode disabled.
+     *
+     * Checks:
+     * - A non-null tuple is emitted.
+     * - Message IDs are generated.
+     * - Tuple counter increases monotonically.
+     * - Inflight tuples are recorded.
+     * - Non-ACK mode counts tuples as immediately acknowledged.
+     * - Default output stream is used.
+     */
+    @Test
+    void testNextTupleNormalEmissionWithoutAck()
+            throws Exception {
+
+        conf.put(Config.TOPOLOGY_ACKER_EXECUTORS, 0);
+        conf.put(Configs.COMMIT_FREQ_COUNT, 100);
+
+        openSpout();
+
+        FileReader reader = mockReader();
+
+        List<Object> firstTuple =
+                Arrays.<Object>asList("record-1", 1);
+
+        List<Object> secondTuple =
+                Arrays.<Object>asList("record-2", 2);
+
+        when(reader.next())
+                .thenReturn(firstTuple, secondTuple);
+
+        prepareReader(reader);
+
+        spout.nextTuple();
+        spout.nextTuple();
+
+        ArgumentCaptor<Object> ids =
+                ArgumentCaptor.forClass(Object.class);
+
+        verify(collector).emit(
+                eq(firstTuple),
+                ids.capture()
+        );
+
+        verify(collector).emit(
+                eq(secondTuple),
+                ids.capture()
+        );
+
+        List<Object> capturedIds = ids.getAllValues();
+
+        assertEquals(2, capturedIds.size());
+        assertNotNull(capturedIds.get(0));
+        assertNotNull(capturedIds.get(1));
+        assertNotSame(
+                capturedIds.get(0),
+                capturedIds.get(1)
+        );
+
+        assertEquals(2L, getField("tupleCounter"));
+
+        assertEquals(
+                2,
+                ((Map<?, ?>) getField("inflight")).size()
+        );
+
+        assertEquals(2, getField("acksSinceLastCommit"));
+
+        verify(reader, times(2)).next();
+
+        verify(collector, times(2))
+                .emit(anyList(), any());
+    }
+
+    /**
+     * EC: reader exhausted and fileReadCompletely state.
+     *
+     * In ACK mode:
+     * - A null record marks the file as completely read.
+     * - An existing reader remains open while ACKs are pending.
+     * - Subsequent calls do not read more records.
+     *
+     * Boundary: transition from one valid tuple to EOF.
+     */
+    @Test
+    void testNextTupleEndOfFileWaitsForAcknowledgements()
+            throws Exception {
+
+        conf.put(Config.TOPOLOGY_ACKER_EXECUTORS, 1);
+        conf.put(Configs.MAX_OUTSTANDING, 100);
+
+        openSpout();
+
+        FileReader reader = mockReader();
+
+        List<Object> tuple =
+                Collections.<Object>singletonList("last-record");
+
+        when(reader.next())
+                .thenReturn(tuple)
+                .thenReturn(null);
+
+        prepareReader(reader);
+
+        spout.nextTuple();
+
+        verify(collector).emit(
+                eq(tuple),
+                any()
+        );
+
+        assertEquals(
+                Boolean.FALSE,
+                getField("fileReadCompletely")
+        );
+
+        spout.nextTuple();
+
+        assertEquals(
+                Boolean.TRUE,
+                getField("fileReadCompletely")
+        );
+
+        assertSame(reader, getField("reader"));
+
+        clearInvocations(reader, collector);
+
+        spout.nextTuple();
+
+        verify(reader, never()).next();
+        verifyNoInteractions(collector);
+
+        assertSame(reader, getField("reader"));
+
+        assertEquals(1L, getField("tupleCounter"));
+    }
+
+    /**
+     * EC: reader throws IOException during tuple processing.
+     *
+     * The exception must be handled internally.
+     * No tuple is emitted, and the counter remains unchanged.
+     *
+     * The next invocation must be able to retry reading.
+     */
+    @Test
+    void testNextTupleIOExceptionAndSubsequentRecovery()
+            throws Exception {
+
+        conf.put(Config.TOPOLOGY_ACKER_EXECUTORS, 0);
+
+        openSpout();
+
+        FileReader reader = mockReader();
+
+        List<Object> recoveredTuple =
+                Collections.<Object>singletonList("recovered");
+
+        when(reader.next())
+                .thenThrow(new IOException("Simulated read failure"))
+                .thenReturn(recoveredTuple);
+
+        prepareReader(reader);
+
+        assertDoesNotThrow(() -> spout.nextTuple());
+
+        verifyNoInteractions(collector);
+
+        assertEquals(0L, getField("tupleCounter"));
+
+        assertSame(reader, getField("reader"));
+
+        assertEquals(
+                Boolean.FALSE,
+                getField("fileReadCompletely")
+        );
+
+        assertDoesNotThrow(() -> spout.nextTuple());
+
+        verify(collector).emit(
+                eq(recoveredTuple),
+                any()
+        );
+
+        verify(reader, times(2)).next();
+
+        assertEquals(1L, getField("tupleCounter"));
+
+        assertEquals(
+                1,
+                ((Map<?, ?>) getField("inflight")).size()
+        );
+    }
+}
+// ###Test END##

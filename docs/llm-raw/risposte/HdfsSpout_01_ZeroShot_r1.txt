@@ -1,0 +1,442 @@
+// ###Test START##
+package org.apache.storm.hdfs.spout.llm;
+
+import org.apache.storm.Config;
+import org.apache.storm.hdfs.spout.HdfsSpout;
+import org.apache.storm.hdfs.spout.FileReader;
+import org.apache.storm.spout.SpoutOutputCollector;
+import org.apache.storm.task.TopologyContext;
+
+import org.apache.hadoop.fs.Path;
+
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+import org.mockito.ArgumentCaptor;
+
+import java.io.IOException;
+import java.lang.reflect.Field;
+import java.nio.file.Files;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+
+import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.ArgumentMatchers.*;
+import static org.mockito.Mockito.*;
+
+class HdfsSpoutLLMZeroShotTest {
+
+    @TempDir
+    java.nio.file.Path tempDir;
+
+    private HdfsSpout spout;
+    private TopologyContext context;
+    private SpoutOutputCollector collector;
+    private Map<String, Object> conf;
+
+    private boolean opened;
+
+    @BeforeEach
+    void setUp() {
+        spout = new HdfsSpout();
+        context = mock(TopologyContext.class);
+        collector = mock(SpoutOutputCollector.class);
+        conf = new HashMap<>();
+        opened = false;
+
+        when(context.getThisTaskId()).thenReturn(1);
+        when(context.getThisComponentId()).thenReturn("test-hdfs-spout");
+    }
+
+    @AfterEach
+    void tearDown() {
+        if (opened) {
+            spout.close();
+        }
+    }
+
+    private void configureValidSpout() {
+        spout.setHdfsUri("file:///")
+             .setReaderType("text")
+             .setSourceDir(tempDir.resolve("source").toString())
+             .setArchiveDir(tempDir.resolve("archive").toString())
+             .setBadFilesDir(tempDir.resolve("bad").toString())
+             .setLockDir(tempDir.resolve("locks").toString())
+             .setCommitFrequencySec(0)
+             .withOutputFields("value");
+    }
+
+    private void openSpout() {
+        spout.open(conf, context, collector);
+        opened = true;
+    }
+
+    private void setField(String fieldName, Object value) throws Exception {
+        Field field = HdfsSpout.class.getDeclaredField(fieldName);
+        field.setAccessible(true);
+        field.set(spout, value);
+    }
+
+    private Object getField(String fieldName) throws Exception {
+        Field field = HdfsSpout.class.getDeclaredField(fieldName);
+        field.setAccessible(true);
+        return field.get(spout);
+    }
+
+    private FileReader prepareReader(List<Object> tuple) throws Exception {
+        FileReader reader = mock(FileReader.class);
+
+        when(reader.next()).thenReturn(tuple);
+        when(reader.getFilePath())
+                .thenReturn(new Path(
+                        tempDir.resolve("source/test.txt.inprogress").toString()
+                ));
+
+        setField("reader", reader);
+        setField("fileReadCompletely", false);
+
+        return reader;
+    }
+
+    @Test
+    void openShouldRejectMissingHdfsUri() {
+        spout.setReaderType("text")
+             .setSourceDir("/source")
+             .setArchiveDir("/archive")
+             .setBadFilesDir("/bad");
+
+        RuntimeException exception = assertThrows(
+                RuntimeException.class,
+                () -> spout.open(conf, context, collector)
+        );
+
+        assertEquals("HDFS Uri not set on spout", exception.getMessage());
+        assertSame(collector, spout.getCollector());
+
+        verify(context).getThisTaskId();
+    }
+
+    @Test
+    void openShouldRejectInvalidReaderType() {
+        configureValidSpout();
+        spout.setReaderType("com.example.NonExistentReader");
+
+        IllegalArgumentException exception = assertThrows(
+                IllegalArgumentException.class,
+                () -> spout.open(conf, context, collector)
+        );
+
+        assertTrue(
+                exception.getMessage().contains("not found in classpath")
+        );
+
+        assertSame(collector, spout.getCollector());
+    }
+
+    @Test
+    void openShouldRejectMissingSourceDirectory() {
+        configureValidSpout();
+        spout.setSourceDir(null);
+
+        RuntimeException exception = assertThrows(
+                RuntimeException.class,
+                () -> spout.open(conf, context, collector)
+        );
+
+        assertTrue(
+                exception.getMessage().contains("setting is required")
+        );
+
+        assertTrue(
+                exception.getMessage().contains("source")
+        );
+    }
+
+    @Test
+    void openShouldRejectMissingArchiveDirectory() {
+        configureValidSpout();
+        spout.setArchiveDir(null);
+
+        RuntimeException exception = assertThrows(
+                RuntimeException.class,
+                () -> spout.open(conf, context, collector)
+        );
+
+        assertTrue(
+                exception.getMessage().contains("setting is required")
+        );
+
+        assertTrue(
+                exception.getMessage().contains("archive")
+        );
+    }
+
+    @Test
+    void openShouldRejectMissingBadFilesDirectory() {
+        configureValidSpout();
+        spout.setBadFilesDir(null);
+
+        RuntimeException exception = assertThrows(
+                RuntimeException.class,
+                () -> spout.open(conf, context, collector)
+        );
+
+        assertTrue(
+                exception.getMessage().contains("setting is required")
+        );
+
+        assertTrue(
+                exception.getMessage().contains("bad")
+        );
+    }
+
+    @Test
+    void openShouldInitializeDirectoriesAndConfiguration() throws Exception {
+        configureValidSpout();
+
+        conf.put(Config.TOPOLOGY_ACKER_EXECUTORS, 0);
+
+        openSpout();
+
+        assertSame(collector, spout.getCollector());
+
+        assertEquals(
+                new Path(tempDir.resolve("locks").toString()),
+                spout.getLockDirPath()
+        );
+
+        assertTrue(Files.isDirectory(tempDir.resolve("archive")));
+        assertTrue(Files.isDirectory(tempDir.resolve("bad")));
+        assertTrue(Files.isDirectory(tempDir.resolve("locks")));
+
+        assertEquals(
+                "test-hdfs-spout",
+                getField("spoutId")
+        );
+
+        assertEquals(
+                false,
+                getField("ackEnabled")
+        );
+
+        assertNotNull(getField("tracker"));
+        assertNotNull(getField("hdfs"));
+        assertNotNull(getField("hdfsConfig"));
+        assertNotNull(getField("commitTimer"));
+
+        verify(context).getThisTaskId();
+        verify(context).getThisComponentId();
+    }
+
+    @Test
+    void openShouldRejectNonPositiveCommitFrequency() {
+        configureValidSpout();
+
+        conf.put("hdfs.commit.frequency.sec", 0);
+
+        // Use the actual configuration key declared by HdfsSpout's
+        // Configs class, without requiring package-private access.
+        try {
+            Class<?> configsClass =
+                    Class.forName("org.apache.storm.hdfs.spout.Configs");
+
+            Field keyField =
+                    configsClass.getDeclaredField("COMMIT_FREQ_SEC");
+
+            keyField.setAccessible(true);
+
+            String actualKey = (String) keyField.get(null);
+
+            conf.clear();
+            conf.put(actualKey, 0);
+
+        } catch (ReflectiveOperationException e) {
+            fail("Unable to obtain the commit frequency configuration key", e);
+        }
+
+        RuntimeException exception = assertThrows(
+                RuntimeException.class,
+                () -> spout.open(conf, context, collector)
+        );
+
+        assertTrue(
+                exception.getMessage().contains(
+                        "setting must be greater than 0"
+                )
+        );
+    }
+
+    @Test
+    void nextTupleShouldEmitRecordAndTrackInflightMessage() throws Exception {
+        configureValidSpout();
+
+        conf.put(Config.TOPOLOGY_ACKER_EXECUTORS, 0);
+
+        openSpout();
+
+        List<Object> tuple = Arrays.asList("record-1", 123);
+
+        FileReader reader = prepareReader(tuple);
+
+        spout.nextTuple();
+
+        ArgumentCaptor<Object> messageIdCaptor =
+                ArgumentCaptor.forClass(Object.class);
+
+        verify(collector, times(1)).emit(
+                eq(tuple),
+                messageIdCaptor.capture()
+        );
+
+        Object messageId = messageIdCaptor.getValue();
+
+        assertNotNull(messageId);
+
+        assertTrue(
+                messageId.toString().contains("test.txt.inprogress")
+        );
+
+        assertEquals(1L, getField("tupleCounter"));
+
+        assertEquals(1, ((Map<?, ?>) getField("inflight")).size());
+
+        assertTrue(
+                ((Map<?, ?>) getField("inflight")).containsKey(messageId)
+        );
+
+        assertEquals(1, getField("acksSinceLastCommit"));
+
+        verify(reader, times(1)).next();
+        verify(reader, atLeastOnce()).getFilePath();
+        verify(reader, atLeastOnce()).getFileOffset();
+    }
+
+    @Test
+    void nextTupleShouldRetryFailedTupleBeforeReadingNewData()
+            throws Exception {
+
+        configureValidSpout();
+
+        conf.put(Config.TOPOLOGY_ACKER_EXECUTORS, 1);
+
+        openSpout();
+
+        List<Object> originalTuple =
+                Collections.singletonList("failed-record");
+
+        FileReader reader = prepareReader(originalTuple);
+
+        spout.nextTuple();
+
+        ArgumentCaptor<Object> messageIdCaptor =
+                ArgumentCaptor.forClass(Object.class);
+
+        verify(collector).emit(
+                eq(originalTuple),
+                messageIdCaptor.capture()
+        );
+
+        Object originalMessageId = messageIdCaptor.getValue();
+
+        assertNotNull(originalMessageId);
+
+        spout.fail(originalMessageId);
+
+        assertEquals(
+                1,
+                ((java.util.concurrent.BlockingQueue<?>)
+                        getField("retryList")).size()
+        );
+
+        clearInvocations(collector, reader);
+
+        spout.nextTuple();
+
+        verify(collector, times(1)).emit(
+                eq(originalTuple),
+                same(originalMessageId)
+        );
+
+        verify(reader, never()).next();
+
+        assertTrue(
+                ((java.util.concurrent.BlockingQueue<?>)
+                        getField("retryList")).isEmpty()
+        );
+
+        assertEquals(
+                originalTuple,
+                ((Map<?, ?>) getField("inflight")).get(originalMessageId)
+        );
+
+        assertEquals(1L, getField("tupleCounter"));
+    }
+
+    @Test
+    void nextTupleShouldRespectOutstandingLimitAndHandleReadErrors()
+            throws Exception {
+
+        configureValidSpout();
+
+        conf.put(Config.TOPOLOGY_ACKER_EXECUTORS, 1);
+
+        openSpout();
+
+        List<Object> tuple =
+                Collections.singletonList("test-record");
+
+        FileReader reader = prepareReader(tuple);
+
+        // With ACK enabled, a zero outstanding limit prevents
+        // any new tuple from being read or emitted.
+        setField("maxOutstanding", 0);
+
+        spout.nextTuple();
+
+        verify(reader, never()).next();
+        verifyNoInteractions(collector);
+
+        assertEquals(0L, getField("tupleCounter"));
+
+        // Increase the limit and verify normal processing resumes.
+        setField("maxOutstanding", 10);
+
+        spout.nextTuple();
+
+        verify(reader, times(1)).next();
+
+        verify(collector, times(1)).emit(
+                eq(tuple),
+                any()
+        );
+
+        assertEquals(1L, getField("tupleCounter"));
+
+        // Simulate an IOException while reading the next record.
+        clearInvocations(reader, collector);
+
+        when(reader.next()).thenThrow(
+                new IOException("Simulated HDFS read failure")
+        );
+
+        assertDoesNotThrow(() -> spout.nextTuple());
+
+        verify(reader, times(1)).next();
+
+        verifyNoInteractions(collector);
+
+        // An I/O failure must not increment the tuple counter.
+        assertEquals(1L, getField("tupleCounter"));
+
+        // The reader remains available for a later retry.
+        assertSame(reader, getField("reader"));
+
+        assertEquals(false, getField("fileReadCompletely"));
+    }
+}
+// ###Test END##

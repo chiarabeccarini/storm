@@ -1,0 +1,8 @@
+The test file compiles, but these tests fail:
+
+Tests run: 10, Failures: 1, Errors: 0, Skipped: 0
+HdfsSpoutLLMCoTTest.testNextTupleHandlesEndOfFile:744 Unexpected exception thrown: java.lang.NullPointerException: Cannot invoke "org.apache.storm.hdfs.spout.ProgressTracker.size()" because "this.tracker" is null
+
+Fix these tests.
+Write the corrected test file in full in your answer, in a single code block.
+Do not search the web.

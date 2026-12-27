@@ -1,0 +1,106 @@
+As a professional software tester who writes Java test methods, generate a complete JUnit 5 test file (HdfsSpoutLLMZeroShotNoSourceTest.java) to comprehensively test the following methods of the class named HdfsSpout:
+- open(Map<String, Object> conf, TopologyContext context, SpoutOutputCollector collector)
+- nextTuple()
+Your output file must start with ###Test START## and finish with ###Test END##.
+
+The test class must be in the package org.apache.storm.hdfs.spout.llm.
+The only test libraries available are JUnit 5 and Mockito.
+Write at most 10 test methods in total.
+Write the final test file in full in your answer, in a single code block.
+Do not search the web: use only the information in this message.
+
+The source code of the class is not available. This is its published Javadoc:
+
+Package org.apache.storm.hdfs.spout
+Class HdfsSpout
+
+All Implemented Interfaces:
+Serializable, org.apache.storm.spout.ISpout, org.apache.storm.topology.IComponent, org.apache.storm.topology.IRichSpout
+
+public class HdfsSpout
+extends org.apache.storm.topology.base.BaseRichSpout
+
+Constructor Details
+
+public HdfsSpout()
+
+Method Details
+
+public HdfsSpout setHdfsUri(String hdfsUri)
+
+public HdfsSpout setReaderType(String readerType)
+
+public HdfsSpout setSourceDir(String sourceDir)
+
+public HdfsSpout setArchiveDir(String archiveDir)
+
+public HdfsSpout setBadFilesDir(String badFilesDir)
+
+public HdfsSpout setLockDir(String lockDir)
+
+public HdfsSpout setCommitFrequencyCount(int commitFrequencyCount)
+
+public HdfsSpout setCommitFrequencySec(int commitFrequencySec)
+
+public HdfsSpout setMaxOutstanding(int maxOutstanding)
+
+public HdfsSpout setLockTimeoutSec(int lockTimeoutSec)
+
+public HdfsSpout setClocksInSync(boolean clocksInSync)
+
+public HdfsSpout setIgnoreSuffix(String ignoreSuffix)
+
+public HdfsSpout withOutputFields(String... fields)
+Output field names. Number of fields depends upon the reader type
+
+public HdfsSpout withConfigKey(String configKey)
+set key name under which HDFS options are placed. (similar to HDFS bolt). default key name is 'hdfs.config'
+
+public HdfsSpout withOutputStream(String streamName)
+Set output stream name.
+
+public org.apache.hadoop.fs.Path getLockDirPath()
+
+public org.apache.storm.spout.SpoutOutputCollector getCollector()
+
+public void nextTuple()
+
+protected void emitData(List<Object> tuple, org.apache.storm.hdfs.spout.HdfsSpout.MessageId id)
+
+public void open(Map<String,Object> conf, org.apache.storm.task.TopologyContext context, org.apache.storm.spout.SpoutOutputCollector collector)
+
+public void close()
+Specified by:
+close in interface org.apache.storm.spout.ISpout
+Overrides:
+close in class org.apache.storm.topology.base.BaseRichSpout
+
+public void ack(Object msgId)
+Specified by:
+ack in interface org.apache.storm.spout.ISpout
+Overrides:
+ack in class org.apache.storm.topology.base.BaseRichSpout
+
+public void fail(Object msgId)
+Specified by:
+fail in interface org.apache.storm.spout.ISpout
+Overrides:
+fail in class org.apache.storm.topology.base.BaseRichSpout
+
+public void declareOutputFields(org.apache.storm.topology.OutputFieldsDeclarer declarer)
+
+Package org.apache.storm.spout
+Interface ISpout
+
+Method Details
+
+void open(Map<String,Object> conf, TopologyContext context, SpoutOutputCollector collector)
+Called when a task for this component is initialized within a worker on the cluster. It provides the spout with the environment in which the spout executes.
+This includes the:
+Parameters:
+conf - The Storm configuration for this spout. This is the configuration provided to the topology merged in with cluster configuration on this machine.
+context - This object can be used to get information about this task's place within the topology, including the task id and component id of this task, input and output information, etc.
+collector - The collector is used to emit tuples from this spout. Tuples can be emitted at any time, including the open and close methods. The collector is thread-safe and should be saved as an instance variable of this spout object.
+
+void nextTuple()
+When this method is called, Storm is requesting that the Spout emit tuples to the output collector. This method should be non-blocking, so if the Spout has no tuples to emit, this method should return. nextTuple, ack, and fail are all called in a tight loop in a single thread in the spout task. When there are no tuples to emit, it is courteous to have nextTuple sleep for a short amount of time (like a single millisecond) so as not to waste too much CPU.

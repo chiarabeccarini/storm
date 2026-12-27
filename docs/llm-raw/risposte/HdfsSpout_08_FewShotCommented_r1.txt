@@ -1,0 +1,839 @@
+The following test class covers configuration validation, initialization, directory creation, tuple emission, file filtering, acknowledgment behavior, backpressure, retries, and file archiving, based on the supplied HdfsSpout.java.
+
+package org.apache.storm.hdfs.spout.llm;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Timeout.ThreadMode.SEPARATE_THREAD;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.mockingDetails;
+import static org.mockito.Mockito.when;
+
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Comparator;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.function.BooleanSupplier;
+import java.util.stream.Collectors;
+
+import org.apache.storm.Config;
+import org.apache.storm.hdfs.spout.HdfsSpout;
+import org.apache.storm.spout.SpoutOutputCollector;
+import org.apache.storm.task.TopologyContext;
+import org.apache.storm.utils.Utils;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.api.io.TempDir;
+import org.mockito.invocation.Invocation;
+
+class HdfsSpoutLLMFewShotCommentedTest {
+
+    private static final String COMPONENT_ID = "hdfs-spout";
+    private static final int TASK_ID = 1;
+
+    private static final String TEXT_READER = "text";
+    private static final String LOCAL_FS_URI = "file:///";
+
+    private static final String SOURCE = "in";
+    private static final String ARCHIVE = "done";
+    private static final String BAD_FILES = "bad";
+
+    private static final String OUTPUT_FIELD = "riga";
+    private static final String CUSTOM_STREAM = "custom-stream";
+
+    private static final String DATA_FILE = "dati.txt";
+    private static final String IN_PROGRESS_SUFFIX = ".inprogress";
+    private static final String IGNORE_SUFFIX = ".ignore";
+
+    private static final int CALLS = 30;
+    private static final int TIMEOUT_SECONDS = 30;
+
+    @TempDir
+    Path workDir;
+
+    private final List<HdfsSpout> openedSpouts = new ArrayList<>();
+
+    @AfterEach
+    void closeOpenedSpouts() {
+        for (HdfsSpout spout : openedSpouts) {
+            spout.close();
+        }
+        openedSpouts.clear();
+    }
+
+    // Test case 1: open is called without the required HDFS URI.
+    // Checks that initialization fails with the expected error message.
+    @Test
+    @Timeout(value = TIMEOUT_SECONDS, threadMode = SEPARATE_THREAD)
+    void openWithoutHdfsUriThrowsException() throws IOException {
+        // Arrange: create the source directory and configure the spout
+        // without specifying an HDFS URI.
+        createDirectories(SOURCE);
+
+        HdfsSpout spout = new HdfsSpout()
+                .setReaderType(TEXT_READER)
+                .setSourceDir(pathOf(SOURCE))
+                .setArchiveDir(pathOf(ARCHIVE))
+                .setBadFilesDir(pathOf(BAD_FILES))
+                .withOutputFields(OUTPUT_FIELD);
+
+        // Act: attempt to open the spout.
+        RuntimeException exception = assertThrows(
+                RuntimeException.class,
+                () -> openSpout(spout, new HashMap<>(), collectorWithPending(0))
+        );
+
+        // Assert: open rejects the missing mandatory HDFS URI.
+        assertEquals("HDFS Uri not set on spout", exception.getMessage());
+    }
+
+    // Test case 2: open is called with an unsupported reader type.
+    // Checks that reader validation rejects a class that does not exist.
+    @Test
+    @Timeout(value = TIMEOUT_SECONDS, threadMode = SEPARATE_THREAD)
+    void openWithInvalidReaderTypeThrowsException() throws IOException {
+        // Arrange: prepare valid directories and an invalid reader type.
+        createDirectories(SOURCE);
+
+        HdfsSpout spout = baseSpout()
+                .setReaderType("does.not.ExistReader");
+
+        // Act: attempt to initialize the spout.
+        IllegalArgumentException exception = assertThrows(
+                IllegalArgumentException.class,
+                () -> openSpout(spout, new HashMap<>(), collectorWithPending(0))
+        );
+
+        // Assert: the exception identifies the unsupported reader.
+        assertTrue(
+                exception.getMessage().contains("does.not.ExistReader")
+        );
+        assertTrue(
+                exception.getMessage().contains("not found in classpath")
+        );
+    }
+
+    // Test case 3: open is called with missing mandatory directories.
+    // Checks that source, archive and bad-files directories are required.
+    @Test
+    @Timeout(value = TIMEOUT_SECONDS, threadMode = SEPARATE_THREAD)
+    void openWithMissingRequiredDirectoriesThrowsException() throws IOException {
+        // Arrange: create the source directory.
+        createDirectories(SOURCE);
+
+        // Arrange: define configurations with one required directory missing.
+        List<HdfsSpout> invalidSpouts = List.of(
+                new HdfsSpout()
+                        .setReaderType(TEXT_READER)
+                        .setHdfsUri(LOCAL_FS_URI)
+                        .setArchiveDir(pathOf(ARCHIVE))
+                        .setBadFilesDir(pathOf(BAD_FILES))
+                        .withOutputFields(OUTPUT_FIELD),
+
+                new HdfsSpout()
+                        .setReaderType(TEXT_READER)
+                        .setHdfsUri(LOCAL_FS_URI)
+                        .setSourceDir(pathOf(SOURCE))
+                        .setBadFilesDir(pathOf(BAD_FILES))
+                        .withOutputFields(OUTPUT_FIELD),
+
+                new HdfsSpout()
+                        .setReaderType(TEXT_READER)
+                        .setHdfsUri(LOCAL_FS_URI)
+                        .setSourceDir(pathOf(SOURCE))
+                        .setArchiveDir(pathOf(ARCHIVE))
+                        .withOutputFields(OUTPUT_FIELD)
+        );
+
+        // Act and assert: each missing directory causes initialization
+        // to fail with the corresponding required-setting message.
+        String[] missingSettings = {
+                "source",
+                "archive",
+                "bad"
+        };
+
+        for (int index = 0; index < invalidSpouts.size(); index++) {
+            HdfsSpout spout = invalidSpouts.get(index);
+
+            RuntimeException exception = assertThrows(
+                    RuntimeException.class,
+                    () -> openSpout(
+                            spout,
+                            new HashMap<>(),
+                            collectorWithPending(0)
+                    )
+            );
+
+            assertTrue(
+                    exception.getMessage().toLowerCase()
+                            .contains(missingSettings[index])
+            );
+
+            assertTrue(
+                    exception.getMessage().contains("setting is required")
+            );
+        }
+    }
+
+    // Test case 4: open receives an invalid commit frequency.
+    // Checks that a non-positive commit interval is rejected.
+    @Test
+    @Timeout(value = TIMEOUT_SECONDS, threadMode = SEPARATE_THREAD)
+    void openWithInvalidCommitFrequencyThrowsException() throws IOException {
+        // Arrange: create a valid source directory and base spout.
+        createDirectories(SOURCE);
+
+        HdfsSpout spout = baseSpout();
+
+        // Arrange: specify a commit frequency of zero seconds.
+        Map<String, Object> conf = new HashMap<>();
+        conf.put("hdfsspout.commit.sec", 0);
+
+        // Act: attempt to open the spout.
+        // The supplied HdfsSpout implementation validates the configured
+        // commit frequency after initializing its directories.
+        RuntimeException exception = assertThrows(
+                RuntimeException.class,
+                () -> openSpout(spout, conf, collectorWithPending(0))
+        );
+
+        // Assert: the commit frequency must be greater than zero.
+        assertTrue(
+                exception.getMessage().contains("must be greater than 0")
+        );
+    }
+
+    // Test case 5: open initializes a valid spout configuration.
+    // Checks that missing working directories are created and that
+    // the collector and lock directory are initialized correctly.
+    @Test
+    @Timeout(value = TIMEOUT_SECONDS, threadMode = SEPARATE_THREAD)
+    void openCreatesDirectoriesAndInitializesCollector() throws IOException {
+        // Arrange: create only the source directory.
+        // Archive, bad-files and lock directories do not exist yet.
+        createDirectories(SOURCE);
+
+        HdfsSpout spout = baseSpout();
+        SpoutOutputCollector collector = collectorWithPending(0);
+
+        // Assert: the required working directories are initially absent.
+        assertFalse(Files.exists(dir(ARCHIVE)));
+        assertFalse(Files.exists(dir(BAD_FILES)));
+        assertFalse(Files.exists(lockDirectory()));
+
+        // Act: open the spout with one acker.
+        Map<String, Object> conf = new HashMap<>();
+        conf.put(Config.TOPOLOGY_ACKER_EXECUTORS, 1);
+
+        openSpout(spout, conf, collector);
+
+        // Assert: open creates the archive, bad-files and lock directories.
+        assertTrue(Files.isDirectory(dir(ARCHIVE)));
+        assertTrue(Files.isDirectory(dir(BAD_FILES)));
+        assertTrue(Files.isDirectory(lockDirectory()));
+
+        // Assert: the spout stores the supplied collector.
+        assertSame(collector, spout.getCollector());
+
+        // Assert: the default lock directory is located inside the source.
+        assertNotNull(spout.getLockDirPath());
+        assertEquals(
+                lockDirectory().toString(),
+                spout.getLockDirPath().toString()
+        );
+    }
+
+    // Test case 6: nextTuple is called when no eligible files exist.
+    // Checks that an empty directory and ignored files produce no tuples.
+    @Test
+    @Timeout(value = TIMEOUT_SECONDS, threadMode = SEPARATE_THREAD)
+    void nextTupleSkipsEmptyDirectoryAndIgnoredFiles() throws IOException {
+        // Arrange: create the working directories and open the spout.
+        createDirectories(SOURCE, ARCHIVE, BAD_FILES);
+
+        HdfsSpout spout = baseSpout();
+        SpoutOutputCollector collector = openWithAckers(spout, 1);
+
+        // Act: call nextTuple repeatedly with an empty source directory.
+        callNextTuple(spout, CALLS);
+
+        // Assert: no tuple is emitted when no source file exists.
+        assertTrue(emissions(collector).isEmpty());
+
+        // Arrange: create a file with the default ignored suffix.
+        String ignoredFile = "ignored" + IGNORE_SUFFIX;
+        writeSourceFile(ignoredFile, "non emettere");
+
+        // Act: attempt to process the ignored file.
+        callNextTuple(spout, CALLS);
+
+        // Assert: the ignored file remains untouched.
+        assertTrue(Files.exists(sourceFile(ignoredFile)));
+        assertFalse(
+                Files.exists(sourceFile(ignoredFile + IN_PROGRESS_SUFFIX))
+        );
+
+        // Assert: the ignored file produces no emissions.
+        assertTrue(emissions(collector).isEmpty());
+    }
+
+    // Test case 7: nextTuple reads a text file with acknowledgments enabled.
+    // Checks that both lines are emitted with message IDs and that
+    // the file is archived after all tuples have been acknowledged.
+    @Test
+    @Timeout(value = TIMEOUT_SECONDS, threadMode = SEPARATE_THREAD)
+    void nextTupleEmitsLinesAndArchivesAfterAcks() throws IOException {
+        // Arrange: create the working directories and a two-line text file.
+        createDirectories(SOURCE, ARCHIVE, BAD_FILES);
+        writeSourceFile(DATA_FILE, "uno", "due");
+
+        HdfsSpout spout = baseSpout();
+        SpoutOutputCollector collector = openWithAckers(spout, 1);
+
+        // Act: call nextTuple until the first tuple is emitted.
+        callNextTupleUntil(
+                spout,
+                () -> !emissions(collector).isEmpty()
+        );
+
+        // Assert: the source file has been renamed to its in-progress form.
+        assertFalse(Files.exists(sourceFile(DATA_FILE)));
+        assertTrue(
+                Files.exists(sourceFile(DATA_FILE + IN_PROGRESS_SUFFIX))
+        );
+
+        // Assert: a lock file exists while processing is in progress.
+        assertTrue(Files.exists(lockFile(DATA_FILE)));
+
+        // Act: continue calling nextTuple to read the remaining line.
+        callNextTuple(spout, CALLS);
+
+        List<Emission> emitted = emissions(collector);
+
+        // Assert: both lines are emitted in their original order.
+        assertEquals(
+                List.of(
+                        List.of("uno"),
+                        List.of("due")
+                ),
+                valuesOf(emitted)
+        );
+
+        // Assert: each tuple uses the default stream and has a message ID.
+        for (Emission emission : emitted) {
+            assertEquals(Utils.DEFAULT_STREAM_ID, emission.stream());
+            assertNotNull(emission.messageId());
+        }
+
+        // Assert: the file is not archived while acknowledgments are pending.
+        assertFalse(isArchived(DATA_FILE));
+
+        // Act: acknowledge every emitted tuple.
+        emitted.forEach(
+                emission -> spout.ack(emission.messageId())
+        );
+
+        // Act: allow the spout to complete file processing.
+        callNextTupleUntil(
+                spout,
+                () -> isArchived(DATA_FILE)
+        );
+
+        // Assert: the file is archived and temporary processing files vanish.
+        assertArchived(DATA_FILE);
+
+        // Assert: no duplicate tuples were emitted.
+        assertEquals(2, emissions(collector).size());
+    }
+
+    // Test case 8: nextTuple processes a file with acknowledgments disabled.
+    // Checks that tuples are emitted and the file is archived automatically,
+    // without requiring explicit calls to ack.
+    @Test
+    @Timeout(value = TIMEOUT_SECONDS, threadMode = SEPARATE_THREAD)
+    void nextTupleWithoutAckersArchivesFileAutomatically() throws IOException {
+        // Arrange: create the working directories and a two-line file.
+        createDirectories(SOURCE, ARCHIVE, BAD_FILES);
+        writeSourceFile(DATA_FILE, "prima", "seconda");
+
+        HdfsSpout spout = baseSpout();
+
+        // Arrange: disable acknowledgment by configuring zero ackers.
+        SpoutOutputCollector collector = openWithAckers(spout, 0);
+
+        // Act: repeatedly call nextTuple until the file is archived.
+        callNextTupleUntil(
+                spout,
+                () -> isArchived(DATA_FILE)
+        );
+
+        // Assert: both lines have been emitted.
+        List<Emission> emitted = emissions(collector);
+
+        assertEquals(
+                List.of(
+                        List.of("prima"),
+                        List.of("seconda")
+                ),
+                valuesOf(emitted)
+        );
+
+        // Assert: the default stream is used.
+        for (Emission emission : emitted) {
+            assertEquals(Utils.DEFAULT_STREAM_ID, emission.stream());
+        }
+
+        // Assert: the file is archived without explicit acknowledgments.
+        assertArchived(DATA_FILE);
+
+        // Act: call nextTuple again after processing has completed.
+        callNextTuple(spout, CALLS);
+
+        // Assert: no additional tuples are emitted.
+        assertEquals(2, emissions(collector).size());
+    }
+
+    // Test case 9: nextTuple is subject to the maximum outstanding limit.
+    // Checks that new emissions stop when the limit is reached and
+    // resume after an outstanding tuple is acknowledged.
+    @Test
+    @Timeout(value = TIMEOUT_SECONDS, threadMode = SEPARATE_THREAD)
+    void nextTupleRespectsMaximumOutstandingLimit() throws IOException {
+        // Arrange: create a file containing three lines.
+        createDirectories(SOURCE, ARCHIVE, BAD_FILES);
+        writeSourceFile(DATA_FILE, "uno", "due", "tre");
+
+        // Arrange: configure the spout to allow only one outstanding tuple.
+        HdfsSpout spout = baseSpout()
+                .setMaxOutstanding(1);
+
+        SpoutOutputCollector collector = openWithAckers(spout, 1);
+
+        // Act: call nextTuple until the first tuple is emitted.
+        callNextTupleUntil(
+                spout,
+                () -> emissions(collector).size() == 1
+        );
+
+        // Assert: the first tuple is emitted successfully.
+        List<Emission> firstEmissions = emissions(collector);
+
+        assertEquals(1, firstEmissions.size());
+        assertEquals(List.of("uno"), firstEmissions.get(0).values());
+
+        // Act: call nextTuple repeatedly without acknowledging the first tuple.
+        callNextTuple(spout, CALLS);
+
+        // Assert: no additional tuple is emitted because the outstanding
+        // tuple limit has been reached.
+        assertEquals(1, emissions(collector).size());
+
+        // Assert: the file remains in progress.
+        assertTrue(
+                Files.exists(sourceFile(DATA_FILE + IN_PROGRESS_SUFFIX))
+        );
+        assertFalse(isArchived(DATA_FILE));
+
+        // Act: acknowledge the first tuple.
+        spout.ack(firstEmissions.get(0).messageId());
+
+        // Act: call nextTuple until the second tuple is emitted.
+        callNextTupleUntil(
+                spout,
+                () -> emissions(collector).size() == 2
+        );
+
+        // Assert: processing resumes after acknowledgment.
+        List<Emission> secondEmissions = emissions(collector);
+
+        assertEquals(2, secondEmissions.size());
+        assertEquals(List.of("due"), secondEmissions.get(1).values());
+
+        // Act: acknowledge the second tuple.
+        spout.ack(secondEmissions.get(1).messageId());
+
+        // Act: continue processing until the third tuple is emitted.
+        callNextTupleUntil(
+                spout,
+                () -> emissions(collector).size() == 3
+        );
+
+        // Assert: the third line is emitted.
+        List<Emission> allEmissions = emissions(collector);
+
+        assertEquals(3, allEmissions.size());
+        assertEquals(List.of("tre"), allEmissions.get(2).values());
+
+        // Act: reach the end of the file and acknowledge the last tuple.
+        callNextTuple(spout, CALLS);
+        spout.ack(allEmissions.get(2).messageId());
+
+        // Act: allow file processing to finish.
+        callNextTupleUntil(
+                spout,
+                () -> isArchived(DATA_FILE)
+        );
+
+        // Assert: all lines were emitted exactly once and the file is archived.
+        assertEquals(
+                List.of(
+                        List.of("uno"),
+                        List.of("due"),
+                        List.of("tre")
+                ),
+                valuesOf(emissions(collector))
+        );
+
+        assertArchived(DATA_FILE);
+    }
+
+    // Test case 10: nextTuple retries a tuple that previously failed.
+    // Checks that a failed tuple is re-emitted with its original message ID
+    // before the spout continues reading new records from the source file.
+    @Test
+    @Timeout(value = TIMEOUT_SECONDS, threadMode = SEPARATE_THREAD)
+    void nextTupleRetriesFailedTupleBeforeReadingNewData() throws IOException {
+        // Arrange: create a file containing two lines.
+        createDirectories(SOURCE, ARCHIVE, BAD_FILES);
+        writeSourceFile(DATA_FILE, "uno", "due");
+
+        // Arrange: configure a custom output stream.
+        HdfsSpout spout = baseSpout()
+                .withOutputStream(CUSTOM_STREAM);
+
+        SpoutOutputCollector collector = openWithAckers(spout, 1);
+
+        // Act: call nextTuple until the first tuple is emitted.
+        callNextTupleUntil(
+                spout,
+                () -> emissions(collector).size() == 1
+        );
+
+        // Assert: the first tuple is emitted on the custom stream.
+        List<Emission> initialEmissions = emissions(collector);
+
+        assertEquals(1, initialEmissions.size());
+
+        Emission first = initialEmissions.get(0);
+
+        assertEquals(CUSTOM_STREAM, first.stream());
+        assertEquals(List.of("uno"), first.values());
+        assertNotNull(first.messageId());
+
+        // Act: notify the spout that the first tuple failed.
+        spout.fail(first.messageId());
+
+        // Act: call nextTuple once to process the retry queue.
+        spout.nextTuple();
+
+        // Assert: the failed tuple is emitted again.
+        List<Emission> afterRetry = emissions(collector);
+
+        assertEquals(2, afterRetry.size());
+
+        Emission retried = afterRetry.get(1);
+
+        // Assert: the retried tuple has the same stream and values.
+        assertEquals(first.stream(), retried.stream());
+        assertEquals(first.values(), retried.values());
+
+        // Assert: the retry preserves the original message ID.
+        assertSame(first.messageId(), retried.messageId());
+
+        // Assert: the second source line has not been emitted yet.
+        assertEquals(
+                List.of(
+                        List.of("uno"),
+                        List.of("uno")
+                ),
+                valuesOf(afterRetry)
+        );
+
+        // Act: acknowledge the retried tuple.
+        spout.ack(retried.messageId());
+
+        // Act: continue reading until the second source line is emitted.
+        callNextTupleUntil(
+                spout,
+                () -> emissions(collector).size() == 3
+        );
+
+        // Assert: processing resumes with the next line.
+        List<Emission> allEmissions = emissions(collector);
+
+        assertEquals(3, allEmissions.size());
+
+        Emission second = allEmissions.get(2);
+
+        assertEquals(CUSTOM_STREAM, second.stream());
+        assertEquals(List.of("due"), second.values());
+        assertNotNull(second.messageId());
+
+        // Act: reach the end of the file and acknowledge the second line.
+        callNextTuple(spout, CALLS);
+        spout.ack(second.messageId());
+
+        // Act: allow the file to be archived.
+        callNextTupleUntil(
+                spout,
+                () -> isArchived(DATA_FILE)
+        );
+
+        // Assert: the file is archived after successful processing.
+        assertArchived(DATA_FILE);
+
+        // Assert: the total number of emissions includes exactly one retry.
+        assertEquals(3, emissions(collector).size());
+    }
+
+    // Helper: create a spout configured to read text files
+    // from the local filesystem.
+    private HdfsSpout baseSpout() {
+        return new HdfsSpout()
+                .setReaderType(TEXT_READER)
+                .setHdfsUri(LOCAL_FS_URI)
+                .setSourceDir(pathOf(SOURCE))
+                .setArchiveDir(pathOf(ARCHIVE))
+                .setBadFilesDir(pathOf(BAD_FILES))
+                .withOutputFields(OUTPUT_FIELD);
+    }
+
+    // Helper: create a mocked topology context with a valid task identity.
+    private static TopologyContext contextWithTaskId(int taskId) {
+        TopologyContext context = mock(TopologyContext.class);
+
+        when(context.getThisTaskId()).thenReturn(taskId);
+        when(context.getThisComponentId()).thenReturn(COMPONENT_ID);
+        when(context.getComponentTasks(COMPONENT_ID))
+                .thenReturn(List.of(TASK_ID));
+        when(context.getThisTaskIndex()).thenReturn(0);
+
+        return context;
+    }
+
+    // Helper: create a mocked collector with a configured pending count.
+    private static SpoutOutputCollector collectorWithPending(long pendingCount) {
+        SpoutOutputCollector collector = mock(SpoutOutputCollector.class);
+
+        when(collector.getPendingCount()).thenReturn(pendingCount);
+
+        return collector;
+    }
+
+    // Helper: open the spout and register it for cleanup.
+    // Registering before open also ensures that timers are canceled
+    // when initialization throws an exception.
+    private void openSpout(
+            HdfsSpout spout,
+            Map<String, Object> conf,
+            SpoutOutputCollector collector) {
+
+        openedSpouts.add(spout);
+
+        spout.open(
+                conf,
+                contextWithTaskId(TASK_ID),
+                collector
+        );
+    }
+
+    // Helper: open a spout with the specified number of acker executors.
+    private SpoutOutputCollector openWithAckers(
+            HdfsSpout spout,
+            int ackerExecutors) {
+
+        Map<String, Object> conf = new HashMap<>();
+
+        conf.put(
+                Config.TOPOLOGY_ACKER_EXECUTORS,
+                ackerExecutors
+        );
+
+        SpoutOutputCollector collector = collectorWithPending(0);
+
+        openSpout(spout, conf, collector);
+
+        return collector;
+    }
+
+    // Helper: create the specified directories inside the temporary folder.
+    private void createDirectories(String... names) throws IOException {
+        for (String name : names) {
+            Files.createDirectories(dir(name));
+        }
+    }
+
+    // Helper: return the path of a named working directory.
+    private Path dir(String name) {
+        return workDir.resolve(name);
+    }
+
+    // Helper: return a directory path as a string.
+    private String pathOf(String name) {
+        return dir(name).toString();
+    }
+
+    // Helper: return the path of a source file.
+    private Path sourceFile(String fileName) {
+        return dir(SOURCE).resolve(fileName);
+    }
+
+    // Helper: return the default lock directory.
+    private Path lockDirectory() {
+        return dir(SOURCE).resolve(".lock");
+    }
+
+    // Helper: return the lock file associated with a source file.
+    private Path lockFile(String fileName) {
+        return lockDirectory().resolve(fileName);
+    }
+
+    // Helper: write a text file containing the specified lines.
+    private void writeSourceFile(
+            String fileName,
+            String... lines) throws IOException {
+
+        String content = Arrays.stream(lines)
+                .map(line -> line + "\n")
+                .collect(Collectors.joining());
+
+        Files.writeString(
+                sourceFile(fileName),
+                content
+        );
+    }
+
+    // Helper: invoke nextTuple a fixed number of times.
+    private static void callNextTuple(
+            HdfsSpout spout,
+            int times) {
+
+        for (int call = 0; call < times; call++) {
+            spout.nextTuple();
+        }
+    }
+
+    // Helper: invoke nextTuple until the expected state is reached
+    // or the maximum number of calls has been performed.
+    private static void callNextTupleUntil(
+            HdfsSpout spout,
+            BooleanSupplier expectedState) {
+
+        for (int call = 0;
+                call < CALLS && !expectedState.getAsBoolean();
+                call++) {
+
+            spout.nextTuple();
+        }
+    }
+
+    // Helper: determine whether a file has been archived completely.
+    // The original in-progress file and its lock must no longer exist.
+    private boolean isArchived(String fileName) {
+        return Files.exists(dir(ARCHIVE).resolve(fileName))
+                && !Files.exists(
+                        sourceFile(fileName + IN_PROGRESS_SUFFIX)
+                )
+                && !Files.exists(lockFile(fileName));
+    }
+
+    // Helper: assert that a processed file has been archived
+    // and that its temporary processing artifacts have been removed.
+    private void assertArchived(String fileName) {
+        assertTrue(
+                Files.exists(dir(ARCHIVE).resolve(fileName))
+        );
+
+        assertFalse(
+                Files.exists(sourceFile(fileName + IN_PROGRESS_SUFFIX))
+        );
+
+        assertFalse(
+                Files.exists(lockFile(fileName))
+        );
+    }
+
+    // Helper: collect all Mockito invocations of the collector's emit method.
+    // Invocations are sorted by sequence number to preserve emission order.
+    private static List<Emission> emissions(
+            SpoutOutputCollector collector) {
+
+        return mockingDetails(collector)
+                .getInvocations()
+                .stream()
+                .filter(invocation ->
+                        invocation.getMethod()
+                                .getName()
+                                .equals("emit")
+                )
+                .sorted(
+                        Comparator.comparingInt(
+                                Invocation::getSequenceNumber
+                        )
+                )
+                .map(HdfsSpoutLLMFewShotCommentedTest::toEmission)
+                .toList();
+    }
+
+    // Helper: convert a Mockito emit invocation into an Emission record.
+    // Supports both the default-stream and named-stream emit overloads.
+    private static Emission toEmission(Invocation emit) {
+        Object[] arguments = emit.getArguments();
+
+        boolean withStream =
+                emit.getMethod().getParameterTypes()[0] == String.class;
+
+        int tupleIndex = withStream ? 1 : 0;
+
+        String stream = withStream
+                ? (String) arguments[0]
+                : Utils.DEFAULT_STREAM_ID;
+
+        Object messageId = arguments.length > tupleIndex + 1
+                ? arguments[tupleIndex + 1]
+                : null;
+
+        List<String> values =
+                ((List<?>) arguments[tupleIndex])
+                        .stream()
+                        .map(String::valueOf)
+                        .toList();
+
+        return new Emission(
+                stream,
+                values,
+                messageId
+        );
+    }
+
+    // Helper: extract only the tuple values from a list of emissions.
+    private static List<List<String>> valuesOf(
+            List<Emission> emitted) {
+
+        return emitted.stream()
+                .map(Emission::values)
+                .toList();
+    }
+
+    // Helper record: represent one emitted tuple, including its
+    // stream name, values and acknowledgment message ID.
+    private record Emission(
+            String stream,
+            List<String> values,
+            Object messageId) {
+    }
+}
+
+
+Important: In test 4, replace the literal "hdfsspout.commit.sec" with the actual value of Configs.COMMIT_FREQ_SEC if it differs in your project. That constant's declaration is not included in the attached source.

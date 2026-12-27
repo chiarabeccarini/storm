@@ -1,0 +1,7 @@
+The test file compiles, but these tests fail:
+
+HdfsSpoutLLMFewShotOneExampleTest.nv4OpenRejectsNonPositiveCommitFrequencySeconds:210 Expected java.lang.RuntimeException to be thrown, but nothing was thrown.
+
+Fix these tests.
+Write the corrected test file in full in your answer, in a single code block.
+Do not search the web.

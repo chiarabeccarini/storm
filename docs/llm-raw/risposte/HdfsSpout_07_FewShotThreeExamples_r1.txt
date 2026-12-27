@@ -1,0 +1,755 @@
+package org.apache.storm.hdfs.spout.llm;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Timeout.ThreadMode.SEPARATE_THREAD;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.mockingDetails;
+import static org.mockito.Mockito.when;
+
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Comparator;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.function.BooleanSupplier;
+import java.util.stream.Collectors;
+
+import org.apache.storm.Config;
+import org.apache.storm.hdfs.spout.HdfsSpout;
+import org.apache.storm.spout.SpoutOutputCollector;
+import org.apache.storm.task.TopologyContext;
+import org.apache.storm.utils.Utils;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.api.io.TempDir;
+import org.mockito.invocation.Invocation;
+
+class HdfsSpoutLLMFewShotThreeExamplesTest {
+
+    private static final String COMPONENT_ID = "hdfs-spout";
+    private static final int TASK_ID = 1;
+
+    private static final String TEXT_READER = "text";
+    private static final String LOCAL_FS_URI = "file:///";
+    private static final String OUTPUT_FIELD = "riga";
+
+    private static final String SOURCE = "in";
+    private static final String ARCHIVE = "done";
+    private static final String BAD_FILES = "bad";
+    private static final String LOCKS = "locks";
+
+    private static final String DATA_FILE = "dati.txt";
+    private static final String IN_PROGRESS_SUFFIX = ".inprogress";
+    private static final String IGNORE_SUFFIX = ".ignore";
+
+    private static final int CALLS = 30;
+    private static final int TIMEOUT_SECONDS = 30;
+
+    @TempDir
+    Path workDir;
+
+    private final List<HdfsSpout> openedSpouts = new ArrayList<>();
+
+    @AfterEach
+    void closeOpenedSpouts() {
+        for (HdfsSpout spout : openedSpouts) {
+            spout.close();
+        }
+        openedSpouts.clear();
+    }
+
+    @Test
+    void openFailsWhenHdfsUriIsMissing() throws IOException {
+        createDirectories(SOURCE, ARCHIVE, BAD_FILES);
+
+        HdfsSpout spout = new HdfsSpout()
+                .setReaderType(TEXT_READER)
+                .setSourceDir(pathOf(SOURCE))
+                .setArchiveDir(pathOf(ARCHIVE))
+                .setBadFilesDir(pathOf(BAD_FILES))
+                .withOutputFields(OUTPUT_FIELD);
+
+        RuntimeException exception = assertThrows(
+                RuntimeException.class,
+                () -> openSpout(
+                        spout,
+                        new HashMap<>(),
+                        contextWithTaskId(TASK_ID),
+                        collectorWithPending(0)));
+
+        assertTrue(exception.getMessage().contains("HDFS Uri not set"));
+    }
+
+    @Test
+    void openRejectsInvalidReaderTypes() throws IOException {
+        createDirectories(SOURCE, ARCHIVE, BAD_FILES);
+
+        List<String> invalidReaders = List.of(
+                "reader.that.DoesNotExist",
+                "java.lang.String",
+                "java.lang.Integer");
+
+        for (String readerType : invalidReaders) {
+            HdfsSpout spout = spoutWith(
+                    readerType,
+                    LOCAL_FS_URI,
+                    pathOf(SOURCE),
+                    pathOf(ARCHIVE),
+                    pathOf(BAD_FILES),
+                    OUTPUT_FIELD);
+
+            assertThrows(
+                    IllegalArgumentException.class,
+                    () -> openSpout(
+                            spout,
+                            new HashMap<>(),
+                            contextWithTaskId(TASK_ID),
+                            collectorWithPending(0)),
+                    "Reader type should be rejected: " + readerType);
+        }
+    }
+
+    @Test
+    void openFailsWhenRequiredDirectoriesAreNotConfigured() throws IOException {
+        createDirectories(SOURCE, ARCHIVE, BAD_FILES);
+
+        List<HdfsSpout> invalidSpouts = List.of(
+                new HdfsSpout()
+                        .setReaderType(TEXT_READER)
+                        .setHdfsUri(LOCAL_FS_URI)
+                        .setArchiveDir(pathOf(ARCHIVE))
+                        .setBadFilesDir(pathOf(BAD_FILES))
+                        .withOutputFields(OUTPUT_FIELD),
+
+                new HdfsSpout()
+                        .setReaderType(TEXT_READER)
+                        .setHdfsUri(LOCAL_FS_URI)
+                        .setSourceDir(pathOf(SOURCE))
+                        .setBadFilesDir(pathOf(BAD_FILES))
+                        .withOutputFields(OUTPUT_FIELD),
+
+                new HdfsSpout()
+                        .setReaderType(TEXT_READER)
+                        .setHdfsUri(LOCAL_FS_URI)
+                        .setSourceDir(pathOf(SOURCE))
+                        .setArchiveDir(pathOf(ARCHIVE))
+                        .withOutputFields(OUTPUT_FIELD));
+
+        List<String> expectedMessages = List.of(
+                "setting is required",
+                "setting is required",
+                "setting is required");
+
+        for (int i = 0; i < invalidSpouts.size(); i++) {
+            HdfsSpout spout = invalidSpouts.get(i);
+
+            RuntimeException exception = assertThrows(
+                    RuntimeException.class,
+                    () -> openSpout(
+                            spout,
+                            new HashMap<>(),
+                            contextWithTaskId(TASK_ID),
+                            collectorWithPending(0)));
+
+            assertTrue(
+                    exception.getMessage().contains(expectedMessages.get(i)),
+                    "Expected missing-directory validation for case " + i);
+        }
+    }
+
+    @Test
+    void openRejectsDirectoriesThatAreRegularFiles() throws IOException {
+        createDirectories(SOURCE, ARCHIVE, BAD_FILES);
+
+        Path invalidArchive = workDir.resolve("archive-file");
+        Path invalidBadFiles = workDir.resolve("bad-file");
+        Path invalidLocks = workDir.resolve("lock-file");
+
+        Files.writeString(invalidArchive, "not a directory");
+        Files.writeString(invalidBadFiles, "not a directory");
+        Files.writeString(invalidLocks, "not a directory");
+
+        HdfsSpout invalidArchiveSpout = spoutWith(
+                TEXT_READER,
+                LOCAL_FS_URI,
+                pathOf(SOURCE),
+                invalidArchive.toString(),
+                pathOf(BAD_FILES),
+                OUTPUT_FIELD);
+
+        HdfsSpout invalidBadFilesSpout = spoutWith(
+                TEXT_READER,
+                LOCAL_FS_URI,
+                pathOf(SOURCE),
+                pathOf(ARCHIVE),
+                invalidBadFiles.toString(),
+                OUTPUT_FIELD);
+
+        HdfsSpout invalidLockSpout = baseSpout()
+                .setLockDir(invalidLocks.toString());
+
+        for (HdfsSpout spout : List.of(
+                invalidArchiveSpout,
+                invalidBadFilesSpout,
+                invalidLockSpout)) {
+
+            RuntimeException exception = assertThrows(
+                    RuntimeException.class,
+                    () -> openSpout(
+                            spout,
+                            new HashMap<>(),
+                            contextWithTaskId(TASK_ID),
+                            collectorWithPending(0)));
+
+            assertTrue(
+                    exception.getMessage().contains("not a dir"),
+                    "A regular file must not be accepted as a directory");
+        }
+    }
+
+    @Test
+    void openCreatesMissingDirectoriesAndInitializesCollector() throws IOException {
+        Files.createDirectory(dir(SOURCE));
+
+        HdfsSpout spout = baseSpout();
+        SpoutOutputCollector collector = collectorWithPending(0);
+
+        openSpout(
+                spout,
+                new HashMap<>(),
+                contextWithTaskId(TASK_ID),
+                collector);
+
+        assertTrue(Files.isDirectory(dir(ARCHIVE)));
+        assertTrue(Files.isDirectory(dir(BAD_FILES)));
+        assertTrue(Files.isDirectory(dir(SOURCE).resolve(".lock")));
+
+        assertNotNull(spout.getLockDirPath());
+        assertEquals(
+                dir(SOURCE).resolve(".lock").toString(),
+                spout.getLockDirPath().toString());
+
+        assertSame(collector, spout.getCollector());
+
+        HdfsSpout customLockSpout = baseSpout()
+                .setLockDir(pathOf(LOCKS));
+
+        openSpout(
+                customLockSpout,
+                new HashMap<>(),
+                contextWithTaskId(TASK_ID),
+                collectorWithPending(0));
+
+        assertTrue(Files.isDirectory(dir(LOCKS)));
+        assertEquals(
+                pathOf(LOCKS),
+                customLockSpout.getLockDirPath().toString());
+    }
+
+    @Test
+    @Timeout(value = TIMEOUT_SECONDS, threadMode = SEPARATE_THREAD)
+    void nextTupleDoesNotEmitWhenSourceDirectoryIsEmpty() throws IOException {
+        createDirectories(SOURCE, ARCHIVE, BAD_FILES);
+
+        HdfsSpout spout = baseSpout();
+        SpoutOutputCollector collector = openWithAckers(spout, 1);
+
+        callNextTuple(spout, CALLS);
+
+        assertTrue(emissions(collector).isEmpty());
+        assertTrue(Files.isDirectory(dir(SOURCE)));
+        assertTrue(Files.isDirectory(dir(ARCHIVE)));
+        assertTrue(Files.isDirectory(dir(BAD_FILES)));
+
+        assertFalse(Files.exists(sourceFile(DATA_FILE)));
+        assertFalse(Files.exists(lockFile(DATA_FILE)));
+    }
+
+    @Test
+    @Timeout(value = TIMEOUT_SECONDS, threadMode = SEPARATE_THREAD)
+    void nextTupleEmitsLinesAndArchivesFileAfterAcknowledgments()
+            throws IOException {
+
+        createDirectories(SOURCE, ARCHIVE, BAD_FILES);
+        writeSourceFile(DATA_FILE, "uno", "due", "tre");
+
+        HdfsSpout spout = baseSpout();
+        SpoutOutputCollector collector = openWithAckers(spout, 1);
+
+        callNextTupleUntil(
+                spout,
+                () -> !emissions(collector).isEmpty());
+
+        assertFalse(emissions(collector).isEmpty());
+
+        assertFalse(Files.exists(sourceFile(DATA_FILE)));
+        assertTrue(Files.exists(
+                sourceFile(DATA_FILE + IN_PROGRESS_SUFFIX)));
+        assertTrue(Files.exists(lockFile(DATA_FILE)));
+
+        callNextTuple(spout, CALLS);
+
+        List<Emission> emitted = emissions(collector);
+
+        assertEquals(
+                List.of(
+                        List.of("uno"),
+                        List.of("due"),
+                        List.of("tre")),
+                valuesOf(emitted));
+
+        assertEquals(3, emitted.size());
+
+        for (Emission emission : emitted) {
+            assertEquals(Utils.DEFAULT_STREAM_ID, emission.stream());
+            assertNotNull(emission.messageId());
+        }
+
+        assertFalse(isArchived(DATA_FILE));
+
+        for (Emission emission : emitted) {
+            spout.ack(emission.messageId());
+        }
+
+        callNextTupleUntil(
+                spout,
+                () -> isArchived(DATA_FILE));
+
+        assertArchived(DATA_FILE);
+
+        assertEquals(3, emissions(collector).size());
+        assertFalse(Files.exists(sourceFile(DATA_FILE)));
+    }
+
+    @Test
+    @Timeout(value = TIMEOUT_SECONDS, threadMode = SEPARATE_THREAD)
+    void nextTupleWithoutAckersProcessesAndArchivesFilesAutomatically()
+            throws IOException {
+
+        createDirectories(SOURCE, ARCHIVE, BAD_FILES);
+
+        writeSourceFile("a.txt");
+        writeSourceFile("b.txt", "uno");
+        writeSourceFile("c.txt", "due", "tre");
+
+        HdfsSpout spout = baseSpout();
+        SpoutOutputCollector collector = openWithAckers(spout, 0);
+
+        callNextTupleUntil(
+                spout,
+                () -> isArchived("a.txt")
+                        && isArchived("b.txt")
+                        && isArchived("c.txt"));
+
+        assertArchived("a.txt");
+        assertArchived("b.txt");
+        assertArchived("c.txt");
+
+        List<Emission> emitted = emissions(collector);
+
+        assertEquals(3, emitted.size());
+
+        List<List<String>> values = valuesOf(emitted);
+
+        assertTrue(values.contains(List.of("uno")));
+        assertTrue(values.contains(List.of("due")));
+        assertTrue(values.contains(List.of("tre")));
+
+        assertEquals(1, values.stream()
+                .filter(value -> value.equals(List.of("uno")))
+                .count());
+
+        assertEquals(1, values.stream()
+                .filter(value -> value.equals(List.of("due")))
+                .count());
+
+        assertEquals(1, values.stream()
+                .filter(value -> value.equals(List.of("tre")))
+                .count());
+
+        callNextTuple(spout, CALLS);
+
+        assertEquals(3, emissions(collector).size());
+    }
+
+    @Test
+    @Timeout(value = TIMEOUT_SECONDS, threadMode = SEPARATE_THREAD)
+    void nextTupleSkipsIgnoredFilesAndEmitsToConfiguredStream()
+            throws IOException {
+
+        createDirectories(SOURCE, ARCHIVE, BAD_FILES);
+
+        writeSourceFile("ignored.ignore", "non-emettere");
+        writeSourceFile("already.inprogress", "non-leggere");
+        writeSourceFile(DATA_FILE, "uno", "due");
+
+        String customStream = "custom-stream";
+
+        HdfsSpout spout = baseSpout()
+                .setIgnoreSuffix(IGNORE_SUFFIX)
+                .withOutputStream(customStream);
+
+        SpoutOutputCollector collector = openWithAckers(spout, 1);
+
+        callNextTuple(spout, CALLS);
+
+        List<Emission> emitted = emissions(collector);
+
+        assertEquals(
+                List.of(
+                        List.of("uno"),
+                        List.of("due")),
+                valuesOf(emitted));
+
+        for (Emission emission : emitted) {
+            assertEquals(customStream, emission.stream());
+            assertNotNull(emission.messageId());
+        }
+
+        assertTrue(Files.exists(sourceFile("ignored.ignore")));
+        assertTrue(Files.exists(sourceFile("already.inprogress")));
+
+        assertFalse(Files.exists(
+                dir(ARCHIVE).resolve("ignored.ignore")));
+
+        assertFalse(Files.exists(
+                dir(ARCHIVE).resolve("already.inprogress")));
+
+        for (Emission emission : emitted) {
+            spout.ack(emission.messageId());
+        }
+
+        callNextTupleUntil(
+                spout,
+                () -> isArchived(DATA_FILE));
+
+        assertArchived(DATA_FILE);
+
+        assertTrue(Files.exists(sourceFile("ignored.ignore")));
+        assertTrue(Files.exists(sourceFile("already.inprogress")));
+
+        assertEquals(2, emissions(collector).size());
+    }
+
+    @Test
+    @Timeout(value = TIMEOUT_SECONDS, threadMode = SEPARATE_THREAD)
+    void nextTupleRespectsMaxOutstandingAndRetriesFailedTuples()
+            throws IOException {
+
+        createDirectories(SOURCE, ARCHIVE, BAD_FILES);
+        writeSourceFile(DATA_FILE, "uno", "due");
+
+        HdfsSpout spout = baseSpout()
+                .setMaxOutstanding(1);
+
+        SpoutOutputCollector collector = openWithAckers(spout, 1);
+
+        callNextTupleUntil(
+                spout,
+                () -> emissions(collector).size() == 1);
+
+        List<Emission> firstEmissions = emissions(collector);
+
+        assertEquals(1, firstEmissions.size());
+        assertEquals(
+                List.of("uno"),
+                firstEmissions.get(0).values());
+
+        Object firstMessageId = firstEmissions.get(0).messageId();
+
+        assertNotNull(firstMessageId);
+
+        callNextTuple(spout, CALLS);
+
+        assertEquals(
+                1,
+                emissions(collector).size(),
+                "The spout must stop emitting when maxOutstanding is reached");
+
+        spout.fail(firstMessageId);
+
+        spout.nextTuple();
+
+        List<Emission> afterRetry = emissions(collector);
+
+        assertEquals(2, afterRetry.size());
+
+        assertEquals(
+                List.of("uno"),
+                afterRetry.get(1).values());
+
+        assertSame(
+                firstMessageId,
+                afterRetry.get(1).messageId(),
+                "A failed tuple must be retried with its original message ID");
+
+        assertEquals(
+                Utils.DEFAULT_STREAM_ID,
+                afterRetry.get(1).stream());
+
+        callNextTuple(spout, CALLS);
+
+        assertEquals(
+                2,
+                emissions(collector).size(),
+                "Retrying must not bypass the outstanding tuple limit");
+
+        spout.ack(firstMessageId);
+
+        callNextTupleUntil(
+                spout,
+                () -> emissions(collector).size() == 3);
+
+        List<Emission> afterAck = emissions(collector);
+
+        assertEquals(3, afterAck.size());
+
+        assertEquals(
+                List.of("due"),
+                afterAck.get(2).values());
+
+        assertNotNull(afterAck.get(2).messageId());
+
+        spout.ack(afterAck.get(2).messageId());
+
+        callNextTupleUntil(
+                spout,
+                () -> isArchived(DATA_FILE));
+
+        assertArchived(DATA_FILE);
+
+        assertEquals(
+                List.of(
+                        List.of("uno"),
+                        List.of("uno"),
+                        List.of("due")),
+                valuesOf(emissions(collector)));
+    }
+
+    private HdfsSpout baseSpout() {
+        return spoutWith(
+                TEXT_READER,
+                LOCAL_FS_URI,
+                pathOf(SOURCE),
+                pathOf(ARCHIVE),
+                pathOf(BAD_FILES),
+                OUTPUT_FIELD);
+    }
+
+    private static HdfsSpout spoutWith(
+            String readerType,
+            String hdfsUri,
+            String sourceDir,
+            String archiveDir,
+            String badFilesDir,
+            String... outputFields) {
+
+        return new HdfsSpout()
+                .setReaderType(readerType)
+                .setHdfsUri(hdfsUri)
+                .setSourceDir(sourceDir)
+                .setArchiveDir(archiveDir)
+                .setBadFilesDir(badFilesDir)
+                .withOutputFields(outputFields);
+    }
+
+    private void openSpout(
+            HdfsSpout spout,
+            Map<String, Object> conf,
+            TopologyContext context,
+            SpoutOutputCollector collector) {
+
+        spout.open(conf, context, collector);
+        openedSpouts.add(spout);
+    }
+
+    private SpoutOutputCollector openWithAckers(
+            HdfsSpout spout,
+            int ackerExecutors) {
+
+        Map<String, Object> conf = new HashMap<>();
+        conf.put(Config.TOPOLOGY_ACKER_EXECUTORS, ackerExecutors);
+
+        SpoutOutputCollector collector = collectorWithPending(0);
+
+        openSpout(
+                spout,
+                conf,
+                contextWithTaskId(TASK_ID),
+                collector);
+
+        return collector;
+    }
+
+    private static TopologyContext contextWithTaskId(int taskId) {
+        TopologyContext context = mock(TopologyContext.class);
+
+        when(context.getThisTaskId()).thenReturn(taskId);
+        when(context.getThisComponentId()).thenReturn(COMPONENT_ID);
+        when(context.getComponentTasks(COMPONENT_ID))
+                .thenReturn(List.of(TASK_ID));
+        when(context.getThisTaskIndex()).thenReturn(0);
+
+        return context;
+    }
+
+    private static SpoutOutputCollector collectorWithPending(
+            long pendingCount) {
+
+        SpoutOutputCollector collector =
+                mock(SpoutOutputCollector.class);
+
+        when(collector.getPendingCount()).thenReturn(pendingCount);
+
+        return collector;
+    }
+
+    private void createDirectories(String... names) throws IOException {
+        for (String name : names) {
+            Files.createDirectories(dir(name));
+        }
+    }
+
+    private Path dir(String name) {
+        return workDir.resolve(name);
+    }
+
+    private String pathOf(String name) {
+        return dir(name).toString();
+    }
+
+    private Path sourceFile(String fileName) {
+        return dir(SOURCE).resolve(fileName);
+    }
+
+    private Path lockFile(String fileName) {
+        return dir(SOURCE)
+                .resolve(".lock")
+                .resolve(fileName);
+    }
+
+    private void writeSourceFile(
+            String fileName,
+            String... lines) throws IOException {
+
+        String content = Arrays.stream(lines)
+                .map(line -> line + "\n")
+                .collect(Collectors.joining());
+
+        Files.writeString(sourceFile(fileName), content);
+    }
+
+    private static void callNextTuple(
+            HdfsSpout spout,
+            int times) {
+
+        for (int call = 0; call < times; call++) {
+            spout.nextTuple();
+        }
+    }
+
+    private static void callNextTupleUntil(
+            HdfsSpout spout,
+            BooleanSupplier expectedState) {
+
+        for (int call = 0;
+                call < CALLS && !expectedState.getAsBoolean();
+                call++) {
+
+            spout.nextTuple();
+        }
+    }
+
+    private boolean isArchived(String fileName) {
+        return Files.exists(dir(ARCHIVE).resolve(fileName))
+                && !Files.exists(
+                        sourceFile(fileName + IN_PROGRESS_SUFFIX))
+                && !Files.exists(lockFile(fileName));
+    }
+
+    private void assertArchived(String fileName) {
+        assertTrue(
+                Files.exists(dir(ARCHIVE).resolve(fileName)),
+                "Expected archived file: " + fileName);
+
+        assertFalse(
+                Files.exists(sourceFile(fileName)),
+                "Original source file must not remain: " + fileName);
+
+        assertFalse(
+                Files.exists(
+                        sourceFile(fileName + IN_PROGRESS_SUFFIX)),
+                "In-progress file must be removed: " + fileName);
+
+        assertFalse(
+                Files.exists(lockFile(fileName)),
+                "Lock file must be removed: " + fileName);
+    }
+
+    private static List<Emission> emissions(
+            SpoutOutputCollector collector) {
+
+        return mockingDetails(collector)
+                .getInvocations()
+                .stream()
+                .filter(invocation ->
+                        invocation.getMethod()
+                                .getName()
+                                .equals("emit"))
+                .sorted(Comparator.comparingInt(
+                        Invocation::getSequenceNumber))
+                .map(HdfsSpoutLLMFewShotThreeExamplesTest::toEmission)
+                .toList();
+    }
+
+    private static Emission toEmission(Invocation emit) {
+        Object[] arguments = emit.getArguments();
+
+        boolean withStream =
+                emit.getMethod().getParameterTypes()[0]
+                        == String.class;
+
+        int tupleIndex = withStream ? 1 : 0;
+
+        String stream = withStream
+                ? (String) arguments[0]
+                : Utils.DEFAULT_STREAM_ID;
+
+        Object messageId =
+                arguments.length > tupleIndex + 1
+                        ? arguments[tupleIndex + 1]
+                        : null;
+
+        List<String> values =
+                ((List<?>) arguments[tupleIndex])
+                        .stream()
+                        .map(String::valueOf)
+                        .toList();
+
+        return new Emission(stream, values, messageId);
+    }
+
+    private static List<List<String>> valuesOf(
+            List<Emission> emitted) {
+
+        return emitted.stream()
+                .map(Emission::values)
+                .toList();
+    }
+
+    private record Emission(
+            String stream,
+            List<String> values,
+            Object messageId) {
+    }
+}

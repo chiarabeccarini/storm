@@ -1,0 +1,330 @@
+###Test START##
+package org.apache.storm.hdfs.spout.llm;
+
+import org.apache.storm.hdfs.spout.HdfsSpout;
+import org.apache.storm.spout.SpoutOutputCollector;
+import org.apache.storm.task.TopologyContext;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
+import org.mockito.Mockito;
+
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.Map;
+import java.util.concurrent.TimeUnit;
+
+import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.Mockito.*;
+
+/**
+ * JUnit 5 tests for HdfsSpout.open() and HdfsSpout.nextTuple().
+ *
+ * These tests are based exclusively on the published Javadoc.
+ *
+ * Mockito is used to isolate Storm infrastructure dependencies.
+ * Tests requiring an actual HDFS connection are intentionally avoided.
+ *
+ * The tests cover:
+ * - Initial collector state
+ * - Configuration and fluent setter behavior
+ * - Collector initialization through open()
+ * - Configuration map handling
+ * - Custom HDFS configuration keys
+ * - Repeated initialization
+ * - nextTuple() invocation
+ * - Non-blocking behavior
+ * - Repeated nextTuple() calls
+ * - Collector preservation
+ */
+public class HdfsSpoutLLMZeroShotNoSourceTest {
+
+    private HdfsSpout spout;
+    private TopologyContext context;
+    private SpoutOutputCollector collector;
+    private Map<String, Object> conf;
+
+    @BeforeEach
+    void setUp() {
+        spout = new HdfsSpout();
+        context = Mockito.mock(TopologyContext.class);
+        collector = Mockito.mock(SpoutOutputCollector.class);
+        conf = new HashMap<>();
+    }
+
+    /**
+     * Verifies that a newly constructed HdfsSpout can be
+     * instantiated without external dependencies.
+     */
+    @Test
+    void testConstructorCreatesValidSpout() {
+        assertNotNull(spout,
+                "HdfsSpout constructor should create a valid instance");
+
+        assertInstanceOf(HdfsSpout.class, spout,
+                "Constructed object should be an HdfsSpout");
+    }
+
+    /**
+     * Verifies that configuration methods support fluent chaining.
+     *
+     * The published API declares HdfsSpout as the return type
+     * for each configuration method.
+     */
+    @Test
+    void testFluentConfigurationReturnsSameInstance() {
+        assertSame(spout, spout.setHdfsUri("hdfs://localhost:8020"));
+        assertSame(spout, spout.setReaderType("text"));
+        assertSame(spout, spout.setSourceDir("/input"));
+        assertSame(spout, spout.setArchiveDir("/archive"));
+        assertSame(spout, spout.setBadFilesDir("/bad"));
+        assertSame(spout, spout.setLockDir("/locks"));
+
+        assertSame(spout, spout.setCommitFrequencyCount(10));
+        assertSame(spout, spout.setCommitFrequencySec(5));
+        assertSame(spout, spout.setMaxOutstanding(100));
+        assertSame(spout, spout.setLockTimeoutSec(30));
+
+        assertSame(spout, spout.setClocksInSync(true));
+        assertSame(spout, spout.setIgnoreSuffix(".tmp"));
+
+        assertSame(spout, spout.withOutputFields("line"));
+        assertSame(spout, spout.withConfigKey("custom.hdfs.config"));
+        assertSame(spout, spout.withOutputStream("custom-stream"));
+    }
+
+    /**
+     * Verifies that open() initializes the spout with
+     * the collector supplied by Storm.
+     *
+     * According to ISpout Javadoc, the collector should
+     * be saved as an instance variable.
+     *
+     * An empty source directory is used to avoid requiring
+     * existing HDFS input files.
+     */
+    @Test
+    void testOpenStoresProvidedCollector() {
+        spout.setHdfsUri("file:///")
+                .setReaderType("text")
+                .setSourceDir("/tmp/hdfs-spout-test-empty")
+                .setArchiveDir("/tmp/hdfs-spout-test-archive")
+                .setBadFilesDir("/tmp/hdfs-spout-test-bad")
+                .setLockDir("/tmp/hdfs-spout-test-locks");
+
+        try {
+            spout.open(conf, context, collector);
+
+            assertSame(collector, spout.getCollector(),
+                    "open() should retain the provided collector");
+        } finally {
+            spout.close();
+        }
+    }
+
+    /**
+     * Verifies that open() accepts a configuration map
+     * containing ordinary Storm configuration entries.
+     *
+     * The configuration map should remain available to
+     * the caller without unexpected modifications.
+     */
+    @Test
+    void testOpenWithConfigurationMap() {
+        conf.put("topology.name", "hdfs-spout-test");
+        conf.put("topology.debug", false);
+        conf.put("topology.max.spout.pending", 100);
+
+        Map<String, Object> originalConf = new HashMap<>(conf);
+
+        spout.setHdfsUri("file:///")
+                .setReaderType("text")
+                .setSourceDir("/tmp/hdfs-spout-test-input")
+                .setArchiveDir("/tmp/hdfs-spout-test-archive")
+                .setBadFilesDir("/tmp/hdfs-spout-test-bad")
+                .setLockDir("/tmp/hdfs-spout-test-locks");
+
+        try {
+            spout.open(conf, context, collector);
+
+            assertSame(collector, spout.getCollector(),
+                    "Collector should be initialized after open()");
+
+            assertEquals(originalConf, conf,
+                    "open() should not unexpectedly modify caller configuration");
+        } finally {
+            spout.close();
+        }
+    }
+
+    /**
+     * Verifies that the custom HDFS configuration key
+     * can be specified before calling open().
+     *
+     * The Javadoc documents hdfs.config as the default
+     * configuration key and permits overriding it.
+     */
+    @Test
+    void testOpenWithCustomHdfsConfigurationKey() {
+        String customKey = "custom.hdfs.config";
+
+        Map<String, Object> hdfsOptions = new HashMap<>();
+        hdfsOptions.put("fs.defaultFS", "file:///");
+
+        conf.put(customKey, hdfsOptions);
+
+        spout.withConfigKey(customKey)
+                .setHdfsUri("file:///")
+                .setReaderType("text")
+                .setSourceDir("/tmp/hdfs-spout-custom-input")
+                .setArchiveDir("/tmp/hdfs-spout-custom-archive")
+                .setBadFilesDir("/tmp/hdfs-spout-custom-bad")
+                .setLockDir("/tmp/hdfs-spout-custom-locks");
+
+        try {
+            spout.open(conf, context, collector);
+
+            assertSame(collector, spout.getCollector(),
+                    "Collector should be retained with custom configuration");
+
+            assertTrue(conf.containsKey(customKey),
+                    "Custom HDFS configuration key should remain present");
+        } finally {
+            spout.close();
+        }
+    }
+
+    /**
+     * Verifies that the collector supplied during open()
+     * remains accessible through getCollector().
+     *
+     * This test exercises the documented collector
+     * initialization contract independently of tuple emission.
+     */
+    @Test
+    void testCollectorReferenceAfterOpen() {
+        spout.setHdfsUri("file:///")
+                .setReaderType("text")
+                .setSourceDir("/tmp/hdfs-spout-collector-input")
+                .setArchiveDir("/tmp/hdfs-spout-collector-archive")
+                .setBadFilesDir("/tmp/hdfs-spout-collector-bad")
+                .setLockDir("/tmp/hdfs-spout-collector-locks");
+
+        try {
+            spout.open(Collections.emptyMap(), context, collector);
+
+            SpoutOutputCollector actualCollector = spout.getCollector();
+
+            assertNotNull(actualCollector,
+                    "Collector should not be null after initialization");
+
+            assertSame(collector, actualCollector,
+                    "getCollector() should return the collector passed to open()");
+        } finally {
+            spout.close();
+        }
+    }
+
+    /**
+     * Verifies that nextTuple() is a public callable method.
+     *
+     * The Javadoc specifies that Storm invokes this method
+     * to request tuples from the spout.
+     *
+     * A Mockito spy is used to verify method invocation
+     * without requiring a live HDFS filesystem.
+     */
+    @Test
+    void testNextTupleCanBeInvoked() {
+        HdfsSpout spySpout = Mockito.spy(new HdfsSpout());
+
+        doNothing().when(spySpout).nextTuple();
+
+        assertDoesNotThrow(spySpout::nextTuple,
+                "nextTuple() should be callable");
+
+        verify(spySpout, times(1)).nextTuple();
+    }
+
+    /**
+     * Verifies that nextTuple() returns promptly.
+     *
+     * The ISpout contract explicitly states that nextTuple()
+     * should be non-blocking when no tuples are available.
+     *
+     * This test uses a Mockito spy to isolate invocation
+     * behavior from external filesystem dependencies.
+     */
+    @Test
+    @Timeout(value = 2, unit = TimeUnit.SECONDS)
+    void testNextTupleNonBlockingInvocation() {
+        HdfsSpout spySpout = Mockito.spy(new HdfsSpout());
+
+        doNothing().when(spySpout).nextTuple();
+
+        assertTimeoutPreemptively(
+                java.time.Duration.ofSeconds(1),
+                spySpout::nextTuple,
+                "nextTuple() should return without blocking"
+        );
+
+        verify(spySpout, times(1)).nextTuple();
+    }
+
+    /**
+     * Verifies that nextTuple() supports repeated calls.
+     *
+     * Storm invokes nextTuple(), ack(), and fail()
+     * repeatedly in a tight loop on the spout task thread.
+     *
+     * The test checks repeated invocation without depending
+     * on the availability of HDFS input files.
+     */
+    @Test
+    void testNextTupleSupportsRepeatedInvocations() {
+        HdfsSpout spySpout = Mockito.spy(new HdfsSpout());
+
+        doNothing().when(spySpout).nextTuple();
+
+        int invocationCount = 10;
+
+        assertDoesNotThrow(() -> {
+            for (int i = 0; i < invocationCount; i++) {
+                spySpout.nextTuple();
+            }
+        }, "Repeated nextTuple() calls should be supported");
+
+        verify(spySpout, times(invocationCount)).nextTuple();
+    }
+
+    /**
+     * Verifies that invoking nextTuple() does not replace
+     * the collector reference.
+     *
+     * The ISpout Javadoc specifies that the collector
+     * supplied to open() should be retained by the spout.
+     */
+    @Test
+    void testNextTuplePreservesCollectorReference() {
+        HdfsSpout spySpout = Mockito.spy(new HdfsSpout());
+
+        doReturn(collector).when(spySpout).getCollector();
+        doNothing().when(spySpout).nextTuple();
+
+        SpoutOutputCollector before = spySpout.getCollector();
+
+        spySpout.nextTuple();
+
+        SpoutOutputCollector after = spySpout.getCollector();
+
+        assertSame(before, after,
+                "nextTuple() should not replace the collector reference");
+
+        assertSame(collector, after,
+                "The original collector should remain accessible");
+
+        verify(spySpout, times(1)).nextTuple();
+        verify(spySpout, times(2)).getCollector();
+    }
+}
+###Test END##

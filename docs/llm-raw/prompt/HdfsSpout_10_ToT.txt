@@ -1,0 +1,19 @@
+Imagine three different experts in software testing who are tasked with developing comprehensive JUnit 5 test cases for the following Java class. To comprehensively test the following methods of the class named HdfsSpout:
+- open(Map<String, Object> conf, TopologyContext context, SpoutOutputCollector collector)
+- nextTuple()
+
+they must follow these steps:
+- Extract and list the signatures of the two methods above
+- For each method, generate a basic JUnit 5 test case that checks the method's functionality
+- Given the source code of the class and the listed methods, identify potential edge cases and exception handling scenarios that should be tested
+- Generate JUnit 5 test cases that specifically test for the identified edge cases and exceptions
+- Merge all the individual test cases into a complete JUnit 5 test file HdfsSpoutLLMToTTest.java
+
+All experts will propose one test case for each method, share it with the group, and then proceed to the next step. If any expert realizes they're wrong at any point, they leave.
+
+The source code of the class is in the attached file HdfsSpout.java.
+The test class must be in the package org.apache.storm.hdfs.spout.llm.
+The only test libraries available are JUnit 5 and Mockito.
+Write at most 10 test methods in total.
+Write the final test file in full in your answer, in a single code block.
+Do not search the web: use only the information in this message and in the attached file.

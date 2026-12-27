@@ -1,0 +1,226 @@
+As a professional software tester who writes Java test methods, consider the following example:
+
+```java
+package org.apache.storm.hdfs.spout.llm;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Timeout.ThreadMode.SEPARATE_THREAD;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.mockingDetails;
+import static org.mockito.Mockito.when;
+
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.Arrays;
+import java.util.Comparator;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.function.BooleanSupplier;
+import java.util.stream.Collectors;
+import org.apache.storm.Config;
+import org.apache.storm.hdfs.spout.HdfsSpout;
+import org.apache.storm.spout.SpoutOutputCollector;
+import org.apache.storm.task.TopologyContext;
+import org.apache.storm.utils.Utils;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.api.io.TempDir;
+import org.mockito.invocation.Invocation;
+
+class HdfsSpoutExampleTest {
+
+    private static final String COMPONENT_ID = "hdfs-spout";
+    private static final int TASK_ID = 1;
+    private static final String TEXT_READER = "text";
+    private static final String LOCAL_FS_URI = "file:///";
+    private static final String OUTPUT_FIELD = "riga";
+    private static final String SOURCE = "in";
+    private static final String ARCHIVE = "done";
+    private static final String BAD_FILES = "bad";
+    private static final String DATA_FILE = "dati.txt";
+    private static final String IN_PROGRESS_SUFFIX = ".inprogress";
+    private static final int CALLS = 20;
+    private static final int TIMEOUT_SECONDS = 30;
+    @TempDir
+    Path workDir;
+    private HdfsSpout openedSpout;
+
+    @AfterEach
+    void closeOpenedSpout() {
+        if (openedSpout != null) {
+            openedSpout.close();
+        }
+    }
+
+    @Test
+    @Timeout(value = TIMEOUT_SECONDS, threadMode = SEPARATE_THREAD)
+    void nv1BaseEmitsLinesAndArchivesAfterAcks() throws IOException {
+        createDirectories(SOURCE, ARCHIVE, BAD_FILES);
+        writeSourceFile(DATA_FILE, "uno", "due");
+        HdfsSpout spout = baseSpout();
+        SpoutOutputCollector collector = openWithAckers(spout, 1);
+
+        callNextTupleUntil(spout, () -> !emissions(collector).isEmpty());
+        assertFalse(emissions(collector).isEmpty());
+        assertFalse(Files.exists(sourceFile(DATA_FILE)));
+        assertTrue(Files.exists(sourceFile(DATA_FILE + IN_PROGRESS_SUFFIX)));
+        assertTrue(Files.exists(lockFile(DATA_FILE)));
+
+        List<Emission> emitted = callsEmittingBaseLines(spout, collector);
+        for (Emission emission : emitted) {
+            assertEquals(Utils.DEFAULT_STREAM_ID, emission.stream());
+            assertNotNull(emission.messageId());
+        }
+
+        emitted.forEach(emission -> spout.ack(emission.messageId()));
+        callNextTupleUntil(spout, () -> isArchived(DATA_FILE));
+        assertArchived(DATA_FILE);
+        assertEquals(2, emissions(collector).size());
+    }
+
+    private HdfsSpout baseSpout() {
+        return spoutWith(TEXT_READER, LOCAL_FS_URI, pathOf(SOURCE), pathOf(ARCHIVE), pathOf(BAD_FILES),
+                OUTPUT_FIELD);
+    }
+
+    private static HdfsSpout spoutWith(String readerType, String hdfsUri, String sourceDir, String archiveDir,
+            String badFilesDir, String... outputFields) {
+        return new HdfsSpout()
+                .setReaderType(readerType)
+                .setHdfsUri(hdfsUri)
+                .setSourceDir(sourceDir)
+                .setArchiveDir(archiveDir)
+                .setBadFilesDir(badFilesDir)
+                .withOutputFields(outputFields);
+    }
+
+    private void openSpout(HdfsSpout spout, Map<String, Object> conf, TopologyContext context,
+            SpoutOutputCollector collector) {
+        spout.open(conf, context, collector);
+        openedSpout = spout;
+    }
+
+    private void createDirectories(String... names) throws IOException {
+        for (String name : names) {
+            Files.createDirectory(dir(name));
+        }
+    }
+
+    private Path dir(String name) {
+        return workDir.resolve(name);
+    }
+
+    private String pathOf(String name) {
+        return dir(name).toString();
+    }
+
+    private static TopologyContext contextWithTaskId(int taskId) {
+        TopologyContext context = mock(TopologyContext.class);
+        when(context.getThisTaskId()).thenReturn(taskId);
+        when(context.getThisComponentId()).thenReturn(COMPONENT_ID);
+        when(context.getComponentTasks(COMPONENT_ID)).thenReturn(List.of(TASK_ID));
+        when(context.getThisTaskIndex()).thenReturn(0);
+        return context;
+    }
+
+    private static SpoutOutputCollector collectorWithPending(long pendingCount) {
+        SpoutOutputCollector collector = mock(SpoutOutputCollector.class);
+        when(collector.getPendingCount()).thenReturn(pendingCount);
+        return collector;
+    }
+
+    private SpoutOutputCollector openWithAckers(HdfsSpout spout, int ackerExecutors) {
+        Map<String, Object> conf = new HashMap<>();
+        conf.put(Config.TOPOLOGY_ACKER_EXECUTORS, ackerExecutors);
+        SpoutOutputCollector collector = collectorWithPending(0);
+        openSpout(spout, conf, contextWithTaskId(TASK_ID), collector);
+        return collector;
+    }
+
+    private void writeSourceFile(String fileName, String... lines) throws IOException {
+        String content = Arrays.stream(lines).map(line -> line + "\n").collect(Collectors.joining());
+        Files.writeString(sourceFile(fileName), content);
+    }
+
+    private static void callNextTuple(HdfsSpout spout, int times) {
+        for (int call = 0; call < times; call++) {
+            spout.nextTuple();
+        }
+    }
+
+    private static void callNextTupleUntil(HdfsSpout spout, BooleanSupplier expectedState) {
+        for (int call = 0; call < CALLS && !expectedState.getAsBoolean(); call++) {
+            spout.nextTuple();
+        }
+    }
+
+    private static List<Emission> callsEmittingBaseLines(HdfsSpout spout, SpoutOutputCollector collector) {
+        callNextTuple(spout, CALLS);
+        List<Emission> emitted = emissions(collector);
+        assertEquals(List.of(List.of("uno"), List.of("due")), valuesOf(emitted));
+        return emitted;
+    }
+
+    private Path sourceFile(String fileName) {
+        return dir(SOURCE).resolve(fileName);
+    }
+
+    private Path lockFile(String fileName) {
+        return dir(SOURCE).resolve(".lock").resolve(fileName);
+    }
+
+    private boolean isArchived(String fileName) {
+        return Files.exists(dir(ARCHIVE).resolve(fileName))
+                && !Files.exists(sourceFile(fileName + IN_PROGRESS_SUFFIX))
+                && !Files.exists(lockFile(fileName));
+    }
+
+    private void assertArchived(String fileName) {
+        assertTrue(Files.exists(dir(ARCHIVE).resolve(fileName)));
+        assertFalse(Files.exists(sourceFile(fileName + IN_PROGRESS_SUFFIX)));
+        assertFalse(Files.exists(lockFile(fileName)));
+    }
+
+    private static List<Emission> emissions(SpoutOutputCollector collector) {
+        return mockingDetails(collector).getInvocations().stream()
+                .filter(invocation -> invocation.getMethod().getName().equals("emit"))
+                .sorted(Comparator.comparingInt(Invocation::getSequenceNumber))
+                .map(HdfsSpoutExampleTest::toEmission)
+                .toList();
+    }
+
+    private static Emission toEmission(Invocation emit) {
+        Object[] arguments = emit.getArguments();
+        boolean withStream = emit.getMethod().getParameterTypes()[0] == String.class;
+        int tupleIndex = withStream ? 1 : 0;
+        String stream = withStream ? (String) arguments[0] : Utils.DEFAULT_STREAM_ID;
+        Object messageId = arguments.length > tupleIndex + 1 ? arguments[tupleIndex + 1] : null;
+        List<String> values = ((List<?>) arguments[tupleIndex]).stream().map(String::valueOf).toList();
+        return new Emission(stream, values, messageId);
+    }
+
+    private static List<List<String>> valuesOf(List<Emission> emitted) {
+        return emitted.stream().map(Emission::values).toList();
+    }
+
+    private record Emission(String stream, List<String> values, Object messageId) {
+    }
+}
+```
+
+Now, generate a complete JUnit 5 test file (HdfsSpoutLLMFewShotOneExampleTest.java) to comprehensively test the following methods of the class named HdfsSpout:
+- open(Map<String, Object> conf, TopologyContext context, SpoutOutputCollector collector)
+- nextTuple()
+
+The source code of the class is in the attached file HdfsSpout.java.
+The test class must be in the package org.apache.storm.hdfs.spout.llm.
+The only test libraries available are JUnit 5 and Mockito.
+Write at most 10 test methods in total.
+Write the final test file in full in your answer, in a single code block.
+Do not search the web: use only the information in this message and in the attached file.
