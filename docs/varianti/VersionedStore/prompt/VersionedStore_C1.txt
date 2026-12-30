@@ -1,0 +1,15 @@
+You are an expert Java developer. I want to improve the maintainability of the attached class C_0 (VersionedStore.java).
+
+Create C_1 without changing the functionality of C_0 and by removing the following smells, reported by SonarCloud (rule, severity, lines, message):
+- java:S112, Major, lines 94, 162: Replace generic exceptions with specific library exceptions or a custom exception.
+- java:S1130, Minor, lines 183, 187: Remove the declaration of thrown exception 'java.io.IOException', as it cannot be thrown from method's body.
+- java:S1155, Minor, line 66: Use isEmpty() to check whether the collection is empty or not.
+- java:S7467, Minor, line 174: Replace "e" with an unnamed pattern.
+- java:S9438, Minor, line 25: Make this private field "final", it is never reassigned.
+
+Do not include in C_1 any change other than the ones I asked for. C_1 must replace C_0 and work with the other components of the system exactly as C_0 does now: keep the package, the class name and the signatures of all non-private methods unchanged.
+
+Write the complete Java file of C_1 in your answer, in a single code block.
+Do not search the web: use only the information in this message and in the attachments.
+
+This is an important request: take all the time you need to give a complete and accurate answer.
