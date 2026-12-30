@@ -1,0 +1,37 @@
+You are an expert Java developer. I want to improve the maintainability of the attached class C_0 (HdfsSpout.java).
+
+Create C_1 without changing the functionality of C_0 and by removing the following smells, reported by SonarCloud (rule, severity, lines, message):
+- java:S1186, Critical, line 86: Add a nested comment explaining why this method is empty, throw an UnsupportedOperationException or complete the implementation.
+- java:S1948, Critical, line 46: Make non-static "inflight" transient or serializable.
+- java:S1948, Critical, line 47: Make non-static "retryList" transient or serializable.
+- java:S1948, Critical, line 48: Make non-static "lastExpiredLock" transient or serializable.
+- java:S1948, Critical, line 69: Make non-static "tracker" transient or serializable.
+- java:S1948, Critical, line 70: Make non-static "hdfs" transient or serializable.
+- java:S1948, Critical, line 71: Make non-static "reader" transient or serializable.
+- java:S1948, Critical, line 72: Make non-static "collector" transient or serializable.
+- java:S1948, Critical, line 73: Make non-static "hdfsConfig" transient or serializable.
+- java:S1948, Critical, line 74: Make non-static "conf" transient or serializable.
+- java:S1948, Critical, line 75: Make non-static "lock" transient or serializable.
+- java:S1948, Critical, line 81: Make non-static "commitTimer" transient or serializable.
+- java:S3776, Critical, line 235: Refactor this method to reduce its Cognitive Complexity from 27 to the 15 allowed.
+- java:S3776, Critical, line 393: Refactor this method to reduce its Cognitive Complexity from 42 to the 15 allowed.
+- java:S112, Major, lines 109, 113, 406, 445, 455, 466, 513: Replace generic exceptions with specific library exceptions or a custom exception.
+- java:S1141, Major, line 606: Extract this nested try block into a separate method.
+- java:S125, Major, line 430: This block of commented-out lines of code should be removed.
+- java:S2629, Major, lines 108, 112, 129, 261: Use the built-in formatting to construct this argument.
+- java:S2864, Major, line 419: Iterate over the "entrySet" instead of the "keySet".
+- java:S3457, Major, lines 108, 112, 129, 261: Format specifiers should be used instead of string concatenation.
+- java:S5738, Major, lines 402, 403, 434, 435, 440, 441, 444, 445, 450, 451, 454, 455, 461, 462, 465, 466, 472, 473, 477, 478, 487, 488, 505, 506, 510, 511, 513, 518, 519, 523, 524: Remove this call to a deprecated field, it has been marked for removal.
+- java:S1210, Minor, line 810: Override "equals(Object obj)" to comply with the contract of the "compareTo(T o)" method.
+- java:S135, Minor, line 594: Reduce the total number of break and continue statements in this loop to use at most one.
+- java:S1450, Minor, line 73: Remove the "hdfsConfig" field and declare it as a local variable in the relevant methods.
+- java:S3626, Minor, line 132: Remove this redundant return.
+- java:S3626, Minor, line 614: Remove this redundant continue.
+- java:S9438, Minor, line 66: Make this private field "final", it is never reassigned.
+
+Do not include in C_1 any change other than the ones I asked for. C_1 must replace C_0 and work with the other components of the system exactly as C_0 does now: keep the package, the class name and the signatures of all non-private methods unchanged.
+
+Write the complete Java file of C_1 in your answer, in a single code block.
+Do not search the web: use only the information in this message and in the attachments.
+
+This is an important request: take all the time you need to give a complete and accurate answer.

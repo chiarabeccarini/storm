@@ -1,0 +1,14 @@
+I can refactor HdfsSpout.java while preserving its package, class name, and non-private method signatures. However, the attachment does not include the definitions of the deprecated Configs fields, so replacing those references with guaranteed equivalent values is not possible without additional source information.
+
+Rather than invent configuration keys or claim behavioral equivalence that cannot be verified, I would need the project's Configs.java to fully resolve rule java:S5738.
+
+The other reported issues can be addressed using the supplied class, including:
+
+Making runtime-only fields transient.
+Extracting private methods to reduce cognitive complexity.
+Replacing generic exceptions with specific exceptions.
+Removing redundant control-flow statements and commented-out code.
+Using parameterized logging and entrySet().
+Implementing equals() and hashCode() consistently with compareTo().
+
+Please attach Configs.java. That will allow me to provide the complete replacement HdfsSpout.java in one Java code block, without guessing configuration values or introducing unrelated changes.
