@@ -1,0 +1,14 @@
+The test file does not compile. These are the compiler errors:
+
+HdfsSpoutLLMZeroShotDetailedTest.java:[6,35] org.apache.storm.hdfs.spout.FileReader is not public in org.apache.storm.hdfs.spout; cannot be accessed from outside package
+HdfsSpoutLLMZeroShotDetailedTest.java:[116,13] org.apache.storm.hdfs.spout.FileReader is not public in org.apache.storm.hdfs.spout; cannot be accessed from outside package
+HdfsSpoutLLMZeroShotDetailedTest.java:[117,9] org.apache.storm.hdfs.spout.FileReader is not public in org.apache.storm.hdfs.spout; cannot be accessed from outside package
+HdfsSpoutLLMZeroShotDetailedTest.java:[117,34] org.apache.storm.hdfs.spout.FileReader is not public in org.apache.storm.hdfs.spout; cannot be accessed from outside package
+HdfsSpoutLLMZeroShotDetailedTest.java:[736,9] org.apache.storm.hdfs.spout.FileReader is not public in org.apache.storm.hdfs.spout; cannot be accessed from outside package
+HdfsSpoutLLMZeroShotDetailedTest.java:[816,9] org.apache.storm.hdfs.spout.FileReader is not public in org.apache.storm.hdfs.spout; cannot be accessed from outside package
+HdfsSpoutLLMZeroShotDetailedTest.java:[903,9] org.apache.storm.hdfs.spout.FileReader is not public in org.apache.storm.hdfs.spout; cannot be accessed from outside package
+HdfsSpoutLLMZeroShotDetailedTest.java:[944,9] org.apache.storm.hdfs.spout.FileReader is not public in org.apache.storm.hdfs.spout; cannot be accessed from outside package
+
+Fix the errors.
+Write the corrected test file in full in your answer, in a single code block.
+Do not search the web.

@@ -1,0 +1,727 @@
+package org.apache.storm.hdfs.spout.llm;
+
+import org.apache.hadoop.fs.Path;
+import org.apache.storm.hdfs.spout.FileReader;
+import org.apache.storm.hdfs.spout.HdfsSpout;
+import org.apache.storm.spout.SpoutOutputCollector;
+import org.apache.storm.task.TopologyContext;
+
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+import org.mockito.ArgumentCaptor;
+
+import java.io.IOException;
+import java.lang.reflect.Field;
+import java.nio.file.Files;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+
+import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.ArgumentMatchers.*;
+import static org.mockito.Mockito.*;
+
+/**
+ * Comprehensive JUnit 5 tests for HdfsSpout.
+ *
+ * Target method signatures:
+ *
+ * 1. public void open(
+ *        Map<String, Object> conf,
+ *        TopologyContext context,
+ *        SpoutOutputCollector collector)
+ *
+ * 2. public void nextTuple()
+ *
+ * Testing perspectives:
+ *
+ * Expert 1: Functional testing
+ *   - Successful initialization
+ *   - Normal tuple emission
+ *
+ * Expert 2: Boundary and edge-case testing
+ *   - Missing configuration
+ *   - Invalid reader type
+ *   - Missing directories
+ *   - Invalid commit frequency
+ *   - Empty reader
+ *
+ * Expert 3: Exception and recovery testing
+ *   - Invalid archive directory
+ *   - IOException during tuple reading
+ *   - Failed tuple retry
+ *
+ * Total: 10 test methods.
+ *
+ * Dependencies:
+ *   - JUnit 5
+ *   - Mockito
+ *   - Apache Storm and Hadoop production dependencies
+ *
+ * No additional testing libraries are required.
+ */
+public class HdfsSpoutLLMToTTest {
+
+    @TempDir
+    java.nio.file.Path tempDir;
+
+    private HdfsSpout spout;
+    private TopologyContext context;
+    private SpoutOutputCollector collector;
+    private Map<String, Object> conf;
+
+    private java.nio.file.Path sourceDir;
+    private java.nio.file.Path archiveDir;
+    private java.nio.file.Path badFilesDir;
+    private java.nio.file.Path lockDir;
+
+    @BeforeEach
+    void setUp() throws IOException {
+
+        spout = new HdfsSpout();
+
+        context = mock(TopologyContext.class);
+        collector = mock(SpoutOutputCollector.class);
+
+        conf = new HashMap<>();
+
+        when(context.getThisTaskId()).thenReturn(1);
+        when(context.getThisComponentId()).thenReturn("test-spout");
+
+        sourceDir = Files.createDirectory(
+                tempDir.resolve("source"));
+
+        archiveDir = tempDir.resolve("archive");
+        badFilesDir = tempDir.resolve("bad");
+        lockDir = tempDir.resolve("locks");
+
+        spout.setHdfsUri("file:///")
+                .setReaderType("text")
+                .setSourceDir(sourceDir.toString())
+                .setArchiveDir(archiveDir.toString())
+                .setBadFilesDir(badFilesDir.toString())
+                .setLockDir(lockDir.toString())
+                .setCommitFrequencySec(0);
+    }
+
+    @AfterEach
+    void tearDown() {
+        if (spout != null) {
+            spout.close();
+        }
+    }
+
+    /**
+     * Helper method for injecting private fields.
+     *
+     * This allows nextTuple() to be tested independently
+     * of HDFS file discovery and locking.
+     */
+    private void setPrivateField(
+            String fieldName,
+            Object value) throws Exception {
+
+        Field field = HdfsSpout.class.getDeclaredField(fieldName);
+        field.setAccessible(true);
+        field.set(spout, value);
+    }
+
+    /**
+     * Helper method for reading private fields.
+     */
+    private Object getPrivateField(
+            String fieldName) throws Exception {
+
+        Field field = HdfsSpout.class.getDeclaredField(fieldName);
+        field.setAccessible(true);
+
+        return field.get(spout);
+    }
+
+    /**
+     * Initializes the spout with a valid configuration.
+     */
+    private void openSpout() {
+        spout.open(conf, context, collector);
+    }
+
+    /**
+     * Injects a mocked reader into an initialized spout.
+     *
+     * The fileReadCompletely flag must be false because
+     * nextTuple() returns immediately when this flag is true
+     * and a reader already exists.
+     */
+    private FileReader injectMockReader() throws Exception {
+
+        FileReader reader = mock(FileReader.class);
+
+        when(reader.getFilePath()).thenReturn(
+                new Path(
+                        sourceDir.resolve(
+                                "test.txt.inprogress").toString()));
+
+        setPrivateField("reader", reader);
+        setPrivateField("fileReadCompletely", false);
+
+        return reader;
+    }
+
+    // =========================================================
+    // EXPERT 1: FUNCTIONAL TESTING
+    // =========================================================
+
+    /**
+     * TEST 1
+     *
+     * Method: open()
+     *
+     * Scenario:
+     * All required configuration parameters are valid.
+     *
+     * Expected behavior:
+     * - Initialization completes without exceptions.
+     * - The collector is stored correctly.
+     * - The configuration is stored correctly.
+     * - The progress tracker is initialized.
+     * - Required directories exist.
+     */
+    @Test
+    void testOpenWithValidConfiguration() {
+
+        assertDoesNotThrow(() ->
+                spout.open(conf, context, collector));
+
+        assertSame(
+                collector,
+                spout.getCollector(),
+                "The collector should be initialized correctly");
+
+        assertAll(
+                () -> assertTrue(
+                        Files.isDirectory(archiveDir),
+                        "Archive directory should exist"),
+
+                () -> assertTrue(
+                        Files.isDirectory(badFilesDir),
+                        "Bad files directory should exist"),
+
+                () -> assertTrue(
+                        Files.isDirectory(lockDir),
+                        "Lock directory should exist"),
+
+                () -> assertEquals(
+                        new Path(lockDir.toString()),
+                        spout.getLockDirPath(),
+                        "Lock directory path should match configuration")
+        );
+
+        assertDoesNotThrow(() -> {
+
+            assertSame(
+                    conf,
+                    getPrivateField("conf"),
+                    "Configuration should be stored");
+
+            assertNotNull(
+                    getPrivateField("tracker"),
+                    "Progress tracker should be initialized");
+
+            assertNotNull(
+                    getPrivateField("hdfs"),
+                    "HDFS FileSystem should be initialized");
+
+            assertEquals(
+                    "test-spout",
+                    getPrivateField("spoutId"),
+                    "Spout ID should match the topology context");
+        });
+    }
+
+    /**
+     * TEST 2
+     *
+     * Method: nextTuple()
+     *
+     * Scenario:
+     * A reader provides a valid tuple.
+     *
+     * Expected behavior:
+     * - The tuple is emitted exactly once.
+     * - A message ID is generated.
+     * - The tuple is registered as inflight.
+     * - The tuple counter increases.
+     */
+    @Test
+    void testNextTupleEmitsValidTuple() throws Exception {
+
+        openSpout();
+
+        FileReader reader = injectMockReader();
+
+        List<Object> tuple = Arrays.asList(
+                "test-message",
+                123);
+
+        when(reader.next()).thenReturn(tuple);
+
+        assertDoesNotThrow(spout::nextTuple);
+
+        ArgumentCaptor<Object> messageIdCaptor =
+                ArgumentCaptor.forClass(Object.class);
+
+        verify(collector, times(1)).emit(
+                eq(tuple),
+                messageIdCaptor.capture());
+
+        Object messageId = messageIdCaptor.getValue();
+
+        assertNotNull(
+                messageId,
+                "Emitted tuple must have a message ID");
+
+        verify(reader, times(1)).next();
+
+        assertEquals(
+                1L,
+                getPrivateField("tupleCounter"),
+                "Tuple counter should increase by one");
+
+        Map<?, ?> inflight =
+                (Map<?, ?>) getPrivateField("inflight");
+
+        assertEquals(
+                1,
+                inflight.size(),
+                "One tuple should be inflight");
+
+        assertEquals(
+                tuple,
+                inflight.get(messageId),
+                "Inflight map should contain the emitted tuple");
+
+        assertEquals(
+                false,
+                getPrivateField("fileReadCompletely"),
+                "File should not be marked complete after a tuple");
+    }
+
+    // =========================================================
+    // EXPERT 2: CONFIGURATION AND EDGE-CASE TESTING
+    // =========================================================
+
+    /**
+     * TEST 3
+     *
+     * Method: open()
+     *
+     * Scenario:
+     * HDFS URI is missing from both the spout configuration
+     * and the configuration map.
+     *
+     * Expected behavior:
+     * An IllegalStateException is thrown.
+     *
+     * HdfsSpoutException extends IllegalStateException.
+     */
+    @Test
+    void testOpenWithMissingHdfsUri() {
+
+        spout.setHdfsUri(null);
+
+        conf.remove("hdfsspout.hdfs");
+
+        IllegalStateException exception =
+                assertThrows(
+                        IllegalStateException.class,
+                        () -> spout.open(
+                                conf,
+                                context,
+                                collector));
+
+        assertTrue(
+                exception.getMessage().contains(
+                        "HDFS Uri not set on spout"),
+                "Exception should explain that HDFS URI is missing");
+    }
+
+    /**
+     * TEST 4
+     *
+     * Method: open()
+     *
+     * Scenario:
+     * The configured reader type does not correspond
+     * to a supported reader or an existing Java class.
+     *
+     * Expected behavior:
+     * An IllegalArgumentException is thrown.
+     */
+    @Test
+    void testOpenWithInvalidReaderType() {
+
+        spout.setReaderType(
+                "com.example.NonExistentHdfsReader");
+
+        IllegalArgumentException exception =
+                assertThrows(
+                        IllegalArgumentException.class,
+                        () -> spout.open(
+                                conf,
+                                context,
+                                collector));
+
+        assertTrue(
+                exception.getMessage().contains(
+                        "not found in classpath"),
+                "Exception should identify the invalid reader");
+
+        assertNotNull(
+                exception.getCause(),
+                "Class loading failure should be preserved");
+    }
+
+    /**
+     * TEST 5
+     *
+     * Method: open()
+     *
+     * Scenario:
+     * The required source directory is not configured.
+     *
+     * Expected behavior:
+     * An IllegalStateException is thrown.
+     */
+    @Test
+    void testOpenWithMissingSourceDirectory() {
+
+        spout.setSourceDir(null);
+
+        conf.remove("hdfsspout.source.dir");
+
+        IllegalStateException exception =
+                assertThrows(
+                        IllegalStateException.class,
+                        () -> spout.open(
+                                conf,
+                                context,
+                                collector));
+
+        assertTrue(
+                exception.getMessage().contains(
+                        "hdfsspout.source.dir setting is required"),
+                "Exception should identify the missing source directory");
+    }
+
+    /**
+     * TEST 6
+     *
+     * Method: open()
+     *
+     * Scenario:
+     * The archive directory path points to an existing
+     * regular file instead of a directory.
+     *
+     * Expected behavior:
+     * Directory validation rejects the path and throws
+     * an IllegalStateException.
+     */
+    @Test
+    void testOpenWithArchiveDirectoryPointingToFile()
+            throws IOException {
+
+        java.nio.file.Path archiveFile =
+                tempDir.resolve("archive-file.txt");
+
+        Files.createFile(archiveFile);
+
+        spout.setArchiveDir(archiveFile.toString());
+
+        IllegalStateException exception =
+                assertThrows(
+                        IllegalStateException.class,
+                        () -> spout.open(
+                                conf,
+                                context,
+                                collector));
+
+        assertTrue(
+                exception.getMessage().contains(
+                        "Archive directory is a file, not a dir"),
+                "Exception should identify the invalid archive path");
+
+        assertTrue(
+                Files.isRegularFile(archiveFile),
+                "Existing file should remain unchanged");
+    }
+
+    /**
+     * TEST 7
+     *
+     * Method: open()
+     *
+     * Scenario:
+     * Commit frequency in seconds is configured as zero.
+     *
+     * Expected behavior:
+     * An IllegalStateException is thrown because an explicitly
+     * configured commit frequency must be greater than zero.
+     *
+     * This differs from the setter, which does not perform
+     * the same validation.
+     */
+    @Test
+    void testOpenWithInvalidCommitFrequency() {
+
+        conf.put("hdfsspout.commit.sec", 0);
+
+        IllegalStateException exception =
+                assertThrows(
+                        IllegalStateException.class,
+                        () -> spout.open(
+                                conf,
+                                context,
+                                collector));
+
+        assertTrue(
+                exception.getMessage().contains(
+                        "hdfsspout.commit.sec setting must be greater than 0"),
+                "Exception should explain the invalid commit frequency");
+    }
+
+    /**
+     * TEST 8
+     *
+     * Method: nextTuple()
+     *
+     * Scenario:
+     * A reader reaches the end of a file and returns null.
+     *
+     * ACK mode is enabled by default when the topology
+     * does not explicitly configure the number of ackers.
+     *
+     * Expected behavior:
+     * - No tuple is emitted.
+     * - The file is marked as completely read.
+     * - No exception is thrown.
+     * - The tuple counter remains unchanged.
+     */
+    @Test
+    void testNextTupleWhenReaderReturnsNull()
+            throws Exception {
+
+        openSpout();
+
+        FileReader reader = injectMockReader();
+
+        when(reader.next()).thenReturn(null);
+
+        assertDoesNotThrow(spout::nextTuple);
+
+        verify(reader, times(1)).next();
+
+        verifyNoInteractions(collector);
+
+        assertEquals(
+                true,
+                getPrivateField("fileReadCompletely"),
+                "File should be marked as completely read");
+
+        assertEquals(
+                0L,
+                getPrivateField("tupleCounter"),
+                "No tuples should have been processed");
+
+        Map<?, ?> inflight =
+                (Map<?, ?>) getPrivateField("inflight");
+
+        assertTrue(
+                inflight.isEmpty(),
+                "No tuples should be inflight");
+    }
+
+    // =========================================================
+    // EXPERT 3: EXCEPTION HANDLING AND RECOVERY TESTING
+    // =========================================================
+
+    /**
+     * TEST 9
+     *
+     * Method: nextTuple()
+     *
+     * Scenario:
+     * The reader throws an IOException while reading.
+     *
+     * Expected behavior:
+     * - IOException is caught internally.
+     * - nextTuple() returns normally.
+     * - No tuple is emitted.
+     * - No tuple is registered as inflight.
+     *
+     * The source implementation logs the IOException
+     * instead of propagating it.
+     */
+    @Test
+    void testNextTupleHandlesIOException()
+            throws Exception {
+
+        openSpout();
+
+        FileReader reader = injectMockReader();
+
+        when(reader.next()).thenThrow(
+                new IOException("Simulated HDFS read failure"));
+
+        assertDoesNotThrow(
+                spout::nextTuple,
+                "IOException should be handled internally");
+
+        verify(reader, times(1)).next();
+
+        verifyNoInteractions(collector);
+
+        assertEquals(
+                0L,
+                getPrivateField("tupleCounter"),
+                "Failed reads should not increase tuple counter");
+
+        Map<?, ?> inflight =
+                (Map<?, ?>) getPrivateField("inflight");
+
+        assertTrue(
+                inflight.isEmpty(),
+                "Failed reads should not register inflight tuples");
+    }
+
+    /**
+     * TEST 10
+     *
+     * Method: nextTuple()
+     *
+     * Scenario:
+     * A previously emitted tuple fails and is added
+     * to the retry queue.
+     *
+     * Expected behavior:
+     * - The original tuple is emitted.
+     * - fail() adds the tuple to the retry queue.
+     * - The next nextTuple() call emits the failed tuple again.
+     * - The original message ID is reused.
+     * - The retry queue becomes empty.
+     * - The reader is not invoked again during retry.
+     * - The tuple counter does not increase for the retry.
+     */
+    @Test
+    void testNextTupleRetriesFailedTuple()
+            throws Exception {
+
+        openSpout();
+
+        FileReader reader = injectMockReader();
+
+        List<Object> tuple = Collections.singletonList(
+                "retry-message");
+
+        when(reader.next()).thenReturn(tuple);
+
+        // Step 1: Emit the original tuple.
+        spout.nextTuple();
+
+        ArgumentCaptor<Object> messageIdCaptor =
+                ArgumentCaptor.forClass(Object.class);
+
+        verify(collector, times(1)).emit(
+                eq(tuple),
+                messageIdCaptor.capture());
+
+        Object originalMessageId =
+                messageIdCaptor.getValue();
+
+        assertNotNull(originalMessageId);
+
+        assertEquals(
+                1L,
+                getPrivateField("tupleCounter"));
+
+        // Step 2: Simulate a failed tuple.
+        spout.fail(originalMessageId);
+
+        Map<?, ?> inflightAfterFailure =
+                (Map<?, ?>) getPrivateField("inflight");
+
+        assertTrue(
+                inflightAfterFailure.isEmpty(),
+                "Failed tuple should be removed from inflight");
+
+        java.util.Queue<?> retryQueue =
+                (java.util.Queue<?>) getPrivateField("retryList");
+
+        assertEquals(
+                1,
+                retryQueue.size(),
+                "Failed tuple should be added to retry queue");
+
+        // Step 3: Request the next tuple.
+        // The failed tuple should be emitted again.
+        assertDoesNotThrow(spout::nextTuple);
+
+        // Step 4: Verify both emissions.
+        ArgumentCaptor<Object> allMessageIds =
+                ArgumentCaptor.forClass(Object.class);
+
+        verify(collector, times(2)).emit(
+                eq(tuple),
+                allMessageIds.capture());
+
+        List<Object> emittedIds =
+                allMessageIds.getAllValues();
+
+        assertEquals(
+                2,
+                emittedIds.size(),
+                "Tuple should be emitted twice");
+
+        assertSame(
+                originalMessageId,
+                emittedIds.get(0),
+                "First emission should use original message ID");
+
+        assertSame(
+                originalMessageId,
+                emittedIds.get(1),
+                "Retry should reuse the original message ID");
+
+        // Step 5: Verify retry queue cleanup.
+        assertTrue(
+                retryQueue.isEmpty(),
+                "Retry queue should be empty after retry");
+
+        // Step 6: Verify the reader was not invoked again.
+        verify(reader, times(1)).next();
+
+        // Step 7: Verify the retry did not create a new tuple ID.
+        assertEquals(
+                1L,
+                getPrivateField("tupleCounter"),
+                "Retry should not increment tuple counter");
+
+        // Step 8: Verify the tuple is inflight again.
+        Map<?, ?> inflightAfterRetry =
+                (Map<?, ?>) getPrivateField("inflight");
+
+        assertEquals(
+                1,
+                inflightAfterRetry.size(),
+                "Retried tuple should be registered as inflight");
+
+        assertEquals(
+                tuple,
+                inflightAfterRetry.get(originalMessageId),
+                "Inflight entry should contain the retried tuple");
+    }
+}

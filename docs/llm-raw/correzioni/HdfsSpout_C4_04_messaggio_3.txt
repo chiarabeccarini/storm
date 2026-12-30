@@ -1,0 +1,8 @@
+The test file compiles, but these tests fail:
+
+Tests run: 10, Failures: 1, Errors: 0, Skipped: 0
+HdfsSpoutLLMZeroShotDetailedTest.open_validAndInvalidParameters:501 expected: <null> but was: <Mock for SpoutOutputCollector, hashCode: 333523638>
+
+Fix these tests.
+Write the corrected test file in full in your answer, in a single code block.
+Do not search the web.

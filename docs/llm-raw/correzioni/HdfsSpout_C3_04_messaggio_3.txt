@@ -1,0 +1,9 @@
+The test file compiles, but these tests fail:
+
+Tests run: 10, Failures: 1, Errors: 1, Skipped: 0
+HdfsSpoutLLMZeroShotDetailedTest.testOpenReaderAndDirectoryValidation:492 Unexpected exception type thrown, expected: <java.lang.IllegalStateException> but was: <java.lang.IllegalArgumentException>
+HdfsSpoutLLMZeroShotDetailedTest.testOpenSuccessfulInitializationAndOverrides:616 » IllegalArgument Missing scheme
+
+Fix these tests.
+Write the corrected test file in full in your answer, in a single code block.
+Do not search the web.
