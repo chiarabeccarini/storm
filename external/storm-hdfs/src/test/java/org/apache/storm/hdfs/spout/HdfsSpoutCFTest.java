@@ -225,7 +225,7 @@ class HdfsSpoutCFTest {
         assertEquals(List.of(List.of("uno"), List.of("tre")), emittedValues(collector));
     }
 
-    // markFileAsDone: il file finito non si archivia.
+    // markFileAsDone: il file finito non si può archiviare.
     @Test
     void cf14FinishedFileCannotBeArchived() throws IOException {
         createDirectories(SOURCE, ARCHIVE, BAD_FILES, LOCKS);
@@ -277,7 +277,7 @@ class HdfsSpoutCFTest {
         assertEquals(otherSpoutLock, Files.readString(lockFile("a.txt")));
     }
 
-    // releaseLockAndLog e pickNextFile: il lock del file finito non si cancella e non se ne creano altri.
+    // releaseLockAndLog e pickNextFile: il lock del file finito non si può cancellare e non se ne possono creare altri.
     @Test
     void cf18LockCannotBeDeleted() throws IOException {
         createDirectories(SOURCE, ARCHIVE, BAD_FILES, LOCKS);

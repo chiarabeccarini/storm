@@ -42,7 +42,7 @@ class VersionedStoreBBTest {
         assertEquals(List.of(2L, 1L), store.getAllVersions());
     }
 
-    // Ordine di creazione misto: con la lettura (a2) la lista sarebbe [1, 3, 2].
+    // Ordine di creazione misto: se contasse l'ordine di creazione, la lista sarebbe [1, 3, 2].
     @Test
     void gv4VersionsCreatedInMixedOrderAreSortedByNumber() throws IOException {
         VersionedStore store = storeWithSucceededVersions(2, 3, 1);
@@ -79,10 +79,10 @@ class VersionedStoreBBTest {
         assertEquals(List.of(), store.getAllVersions());
     }
 
-    // Non è scritto se l'eccezione arrivi dal costruttore o dal metodo: il caso li comprende entrambi (H7).
+    // Non è scritto se l'eccezione arrivi dal costruttore o dal metodo: il caso li comprende entrambi.
     @Test
     @Disabled("Comportamento permissivo: la cartella mancante e non creata è accettata e la lista è vuota;"
-            + " la documentazione non dice come gestirla (H7 smentita)")
+            + " la documentazione non dice come gestirla (ipotesi smentita)")
     void ge1MissingDirNotCreated() {
         String storeDir = workDir.resolve(MISSING_DIR).toString();
 
@@ -96,7 +96,7 @@ class VersionedStoreBBTest {
         assertEquals(5L, store.mostRecentVersion(MAX_ABOVE_ALL));
     }
 
-    // Con la lettura (d2), solo le versioni strettamente sotto il massimo, il risultato sarebbe 2.
+    // Se contassero solo le versioni strettamente sotto il massimo, il risultato sarebbe 2.
     @Test
     void mv2MaxEqualToVersionIsIncluded() throws IOException {
         VersionedStore store = storeWithSucceededVersions(2, 5);
@@ -125,7 +125,7 @@ class VersionedStoreBBTest {
         assertNull(store.mostRecentVersion(MAX_ABOVE_ALL));
     }
 
-    // Con la lettura (a2), la più recente è l'ultima creata, il risultato sarebbe 2.
+    // Se la più recente fosse l'ultima creata, il risultato sarebbe 2.
     @Test
     void mv6VersionsCreatedInDescendingOrder() throws IOException {
         VersionedStore store = storeWithSucceededVersions(5, 2);
@@ -150,17 +150,17 @@ class VersionedStoreBBTest {
         assertEquals(2L, store.mostRecentVersion(MAX_ABOVE_ALL));
     }
 
-    // Come in GE1, il caso comprende il costruttore e il metodo (H14).
+    // Come in GE1, il caso comprende il costruttore e il metodo.
     @Test
     @Disabled("Comportamento permissivo: la cartella mancante e non creata è accettata e il risultato è null;"
-            + " la documentazione non dice come gestirla (H14 smentita)")
+            + " la documentazione non dice come gestirla (ipotesi smentita)")
     void me1MissingDirNotCreated() {
         String storeDir = workDir.resolve(MISSING_DIR).toString();
 
         assertThrows(IOException.class, () -> new VersionedStore(storeDir, false).mostRecentVersion(MAX_ABOVE_ALL));
     }
 
-    // La cartella temporanea esiste già: l'opzione di crearla non ha un effetto documentato (F1.b).
+    // La cartella temporanea esiste già: l'opzione di crearla non ha un effetto documentato.
     private VersionedStore baseStore() throws IOException {
         return new VersionedStore(workDir.toString(), false);
     }
@@ -174,7 +174,7 @@ class VersionedStoreBBTest {
     }
 
     // Preparazioni con chiamate reali: il contenuto della versione lo scrive chi usa lo store, nel percorso
-    // restituito da createVersion (H15), che poi si ripassa così com'è (H3).
+    // restituito da createVersion, che poi si ripassa così com'è (ipotesi).
     private static String createVersionWithContent(VersionedStore store, long version) throws IOException {
         String versionPath = store.createVersion(version);
         Files.createDirectory(Path.of(versionPath));

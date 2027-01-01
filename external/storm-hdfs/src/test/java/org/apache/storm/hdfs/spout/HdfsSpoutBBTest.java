@@ -54,7 +54,7 @@ class HdfsSpoutBBTest {
     private static final String COMMIT_FREQUENCY_SEC_KEY = "hdfsspout.commit.sec";
     private static final String DATA_FILE = "dati.txt";
     private static final String IN_PROGRESS_SUFFIX = ".inprogress";
-    // La documentazione non dà misure (H14, H19): K chiamate per fase e un limite di tempo per caso,
+    // La documentazione non dà misure: K chiamate per fase (CALLS) e un limite di tempo per caso,
     // con il margine per l'avvio di Mockito e di Hadoop, che paga il primo caso della JVM.
     private static final int CALLS = 20;
     private static final int TIMEOUT_SECONDS = 30;
@@ -166,7 +166,7 @@ class HdfsSpoutBBTest {
 
     @Test
     @Disabled("Comportamento permissivo: open accetta un collector null;"
-            + " la documentazione non dice come gestirlo (H1 smentita)")
+            + " la documentazione non dice come gestirlo (ipotesi smentita)")
     void e3NullCollector() throws IOException {
         createDirectories(SOURCE, ARCHIVE, BAD_FILES);
         HdfsSpout spout = baseSpout();
@@ -182,7 +182,7 @@ class HdfsSpoutBBTest {
 
     @Test
     @Disabled("Comportamento permissivo: open accetta \"TEXT\", diverso da 'text' solo per le maiuscole;"
-            + " la documentazione non dice come trattarlo (H5 smentita)")
+            + " la documentazione non dice come trattarlo (ipotesi smentita)")
     void e5UnsupportedReaderType() throws IOException {
         assertSettingAndOpenFail(() -> spoutWith("TEXT", LOCAL_FS_URI, pathOf(SOURCE), pathOf(ARCHIVE),
                 pathOf(BAD_FILES), OUTPUT_FIELD));
@@ -190,7 +190,7 @@ class HdfsSpoutBBTest {
 
     @Test
     @Disabled("Comportamento permissivo: open accetta l'URI \"\";"
-            + " che \"\" valga come URI non impostato è un'ipotesi (H10), e la reazione attesa anche (H5)")
+            + " che \"\" valga come URI non impostato è un'ipotesi, e la reazione attesa anche")
     void e6EmptyHdfsUri() throws IOException {
         assertSettingAndOpenFail(() -> spoutWith(TEXT_READER, "", pathOf(SOURCE), pathOf(ARCHIVE),
                 pathOf(BAD_FILES), OUTPUT_FIELD));
@@ -212,11 +212,11 @@ class HdfsSpoutBBTest {
                 .withOutputFields(OUTPUT_FIELD));
     }
 
-    // I lock predefiniti stanno dentro la sorgente (F1.h) e la loro cartella si crea (H6):
+    // I lock predefiniti stanno dentro la sorgente (README) e la loro cartella, per ipotesi, si crea:
     // con i lock fuori dalla sorgente l'esito dipende solo dalla sorgente inesistente.
     @Test
     @Disabled("Comportamento permissivo: open accetta una sorgente inesistente;"
-            + " la documentazione non dice che debba già esistere (H5 smentita)")
+            + " la documentazione non dice che debba già esistere (ipotesi smentita)")
     void e9MissingSourceDir() throws IOException {
         createDirectories(ARCHIVE, BAD_FILES, LOCKS);
         HdfsSpout spout = baseSpout().setLockDir(pathOf(LOCKS));
@@ -257,7 +257,7 @@ class HdfsSpoutBBTest {
 
     @Test
     @Disabled("Comportamento permissivo: open accetta withOutputFields() senza campi; che l'array vuoto"
-            + " valga come campi non impostati è un'ipotesi (H10), e la reazione attesa anche (H5)")
+            + " valga come campi non impostati è un'ipotesi, e la reazione attesa anche")
     void e14NoOutputFields() throws IOException {
         assertSettingAndOpenFail(() -> spoutWith(TEXT_READER, LOCAL_FS_URI, pathOf(SOURCE), pathOf(ARCHIVE),
                 pathOf(BAD_FILES)));
@@ -332,7 +332,7 @@ class HdfsSpoutBBTest {
         assertPauseAtMaxOutstanding(1, List.of(List.of("uno")), List.of(List.of("uno"), List.of("due")));
     }
 
-    // Nel test di unità nessuno conferma le tuple: si controlla che senza acker lo spout non le aspetti (H13).
+    // Nel test di unità nessuno conferma le tuple: si controlla che senza acker lo spout non le aspetti.
     @Test
     @Timeout(value = TIMEOUT_SECONDS, threadMode = SEPARATE_THREAD)
     void nv6NoAckersIgnoresMaxOutstanding() throws IOException {
@@ -364,11 +364,11 @@ class HdfsSpoutBBTest {
         assertEquals(List.of(List.of("1", "uno"), List.of("2", "due")), valuesOf(emissions(collector)));
     }
 
-    // Il nome del file tra i file rovinati non si controlla: F1.h dice solo "moved to this location".
+    // Il nome del file tra i file rovinati non si controlla: il README dice solo "moved to this location".
     @Test
     @Timeout(value = TIMEOUT_SECONDS, threadMode = SEPARATE_THREAD)
     @Disabled("Comportamento permissivo: il file di testo letto come sequenze resta .inprogress e non va tra i file"
-            + " rovinati; che sia un \"error parsing a file's contents\" è un'ipotesi (H20 smentita)")
+            + " rovinati; che sia un \"error parsing a file's contents\" è un'ipotesi, smentita")
     void nv8TextFileWithSeqReaderGoesToBadFiles() throws IOException {
         createDirectories(SOURCE, ARCHIVE, BAD_FILES);
         writeSourceFile(DATA_FILE, "uno", "due");
@@ -458,11 +458,11 @@ class HdfsSpoutBBTest {
         assertEquals(0, countEntries(dir(ARCHIVE)));
     }
 
-    // Il rifiuto può arrivare dal setter, da open o dalla prima nextTuple (H15).
+    // Il rifiuto può arrivare dal setter, da open o dalla prima nextTuple.
     @Test
     @Timeout(value = TIMEOUT_SECONDS, threadMode = SEPARATE_THREAD)
     @Disabled("Comportamento permissivo: lo spout accetta setMaxOutstanding(-1);"
-            + " la documentazione non dice come gestire un massimo negativo (H15 smentita)")
+            + " la documentazione non dice come gestire un massimo negativo (ipotesi smentita)")
     void ne1NegativeMaxOutstanding() throws IOException {
         createDirectories(SOURCE, ARCHIVE, BAD_FILES);
         writeSourceFile(DATA_FILE, "uno", "due");
@@ -474,8 +474,8 @@ class HdfsSpoutBBTest {
         });
     }
 
-    // Casi d'errore con il valore cambiato in un setter: cartelle della base B,
-    // poi un'eccezione attesa da "setter + open", di tipo non documentato (H5).
+    // Casi d'errore con il valore cambiato in un setter: cartelle del caso base,
+    // poi un'eccezione attesa da "setter + open", di tipo non documentato.
     private void assertSettingAndOpenFail(Supplier<HdfsSpout> configuredSpout) throws IOException {
         createDirectories(SOURCE, ARCHIVE, BAD_FILES);
 
@@ -567,15 +567,15 @@ class HdfsSpoutBBTest {
         }
     }
 
-    // Fase "fino a": si chiama nextTuple finché vale lo stato atteso, al massimo K volte;
-    // se non vale ancora, lo dicono le asserzioni che seguono.
+    // Si chiama nextTuple fino allo stato atteso, al massimo K volte;
+    // se non ci si arriva, lo dicono le asserzioni che seguono.
     private static void callNextTupleUntil(HdfsSpout spout, BooleanSupplier expectedState) {
         for (int call = 0; call < CALLS && !expectedState.getAsBoolean(); call++) {
             spout.nextTuple();
         }
     }
 
-    // Prima fase di NV1, NV11 e NV12: K chiamate sulla base B', che emette le due righe in ordine.
+    // Prima fase di NV1, NV11 e NV12: K chiamate sul caso base, che emette le due righe in ordine.
     private static List<Emission> callsEmittingBaseLines(HdfsSpout spout, SpoutOutputCollector collector) {
         callNextTuple(spout, CALLS);
         List<Emission> emitted = emissions(collector);
@@ -583,7 +583,7 @@ class HdfsSpoutBBTest {
         return emitted;
     }
 
-    // Suffisso, NV2 e NV3: K chiamate; il file con il suffisso resta nella sorgente con il suo nome, senza lock.
+    // NV2 e NV3: K chiamate; il file con il suffisso resta nella sorgente con il suo nome, senza lock.
     private List<Emission> callsLeavingIgnoredFile(HdfsSpout spout, SpoutOutputCollector collector,
             String ignoredFile) {
         callNextTuple(spout, CALLS);
@@ -592,7 +592,7 @@ class HdfsSpoutBBTest {
         return emissions(collector);
     }
 
-    // Massimo, NV4 e NV5: K chiamate, conferma di tutte le tuple emesse, altre K chiamate.
+    // NV4 e NV5: K chiamate, conferma di tutte le tuple emesse, altre K chiamate.
     private void assertPauseAtMaxOutstanding(int maxOutstanding, List<List<String>> afterFirstCalls,
             List<List<String>> afterAckAndMoreCalls) throws IOException {
         createDirectories(SOURCE, ARCHIVE, BAD_FILES);
@@ -610,7 +610,7 @@ class HdfsSpoutBBTest {
     }
 
     // Sul file system locale di Hadoop il writer scrive accanto al file anche un checksum (.crc): si scrive
-    // fuori dalla sorgente e si sposta il solo file, come suggerisce il README (F1.m). Chiavi 1, 2, ...
+    // fuori dalla sorgente e si sposta il solo file, come suggerisce il README. Chiavi 1, 2, ...
     private void writeSourceSequenceFile(String fileName, String... values) throws IOException {
         createDirectories("seq");
         Path written = dir("seq").resolve(fileName);
@@ -635,7 +635,7 @@ class HdfsSpoutBBTest {
         return dir(SOURCE).resolve(fileName);
     }
 
-    // Cartella dei lock predefinita (F1.h) e lock con lo stesso nome del file (F1.n).
+    // Cartella dei lock predefinita e lock con lo stesso nome del file, come dice il README.
     private Path lockFile(String fileName) {
         return dir(SOURCE).resolve(".lock").resolve(fileName);
     }
@@ -652,9 +652,9 @@ class HdfsSpoutBBTest {
         assertFalse(Files.exists(lockFile(fileName)));
     }
 
-    // Quale variante di emit usi lo spout non è documentato (F10.b, F10.d): si leggono tutte,
+    // Quale variante di emit usi lo spout non è documentato: si leggono tutte,
     // nell'ordine in cui sono arrivate al mock. Si leggono dopo le chiamate: i valori emessi
-    // "must be immutable" (F10.b, in tutte le varianti).
+    // "must be immutable" (Javadoc di emit, in tutte le varianti).
     private static List<Emission> emissions(SpoutOutputCollector collector) {
         return mockingDetails(collector).getInvocations().stream()
                 .filter(invocation -> invocation.getMethod().getName().equals("emit"))
@@ -663,8 +663,8 @@ class HdfsSpoutBBTest {
                 .toList();
     }
 
-    // Lo stream c'è se il primo parametro è una String, altrimenti è quello predefinito (F14.c);
-    // il message id c'è se segue la tupla. La forma dei valori non è documentata (H11): si confronta quella testuale.
+    // Lo stream c'è se il primo parametro è una String, altrimenti è quello predefinito;
+    // il message id c'è se segue la tupla. La forma dei valori non è documentata: si confronta quella testuale.
     private static Emission toEmission(Invocation emit) {
         Object[] arguments = emit.getArguments();
         boolean withStream = emit.getMethod().getParameterTypes()[0] == String.class;
